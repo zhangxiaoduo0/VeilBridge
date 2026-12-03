@@ -306,14 +306,17 @@ function setupChat(page) {
   const stopChat = document.querySelector("#stop-chat");
   const chatStatus = document.querySelector("#chat-status");
   const answers = document.querySelector("#answers");
-  const operationPanel = document.querySelector("#management-actions");
   const prepareAction = document.querySelector("#prepare-operation");
-  const operationCommandInput = document.querySelector("#operation-command-input");
+  const execCommandInput = document.querySelector("#exec-command");
+  const execStatus = document.querySelector("#exec-status");
+  const execOutput = document.querySelector("#exec-output");
+  const clearOutput = document.querySelector("#clear-output");
   const confirmation = document.querySelector("#operation-confirmation");
   const operationDescription = document.querySelector("#operation-description");
   const operationCommand = document.querySelector("#operation-command");
   const confirmAction = document.querySelector("#operation-confirm");
   const cancelAction = document.querySelector("#operation-cancel");
+  const canOperate = Boolean(prepareAction && execCommandInput);
   let activeChat = null;
   let operating = false;
   let pendingOperation = null;
@@ -322,28 +325,29 @@ function setupChat(page) {
   function updateControls() {
     sendChat.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation) || !question.value.trim();
     stopChat.hidden = !activeChat;
-    if (prepareAction) prepareAction.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation);
+    if (prepareAction) prepareAction.disabled = operating || Boolean(pendingOperation) || !execCommandInput.value.trim();
+    if (execCommandInput) execCommandInput.disabled = operating || Boolean(pendingOperation);
     if (confirmation) confirmation.hidden = !pendingOperation;
   }
 
   async function previewOperation(command) {
-    if (!operationPanel || activeChat || operating || pendingOperation) return;
+    if (!canOperate || operating || pendingOperation) return;
     if (!command) {
-      setStatus(chatStatus, "请输入要执行的远程命令。", true);
+      setStatus(execStatus, "请输入要执行的远程命令。", true);
       return;
     }
     operating = true;
     updateControls();
     try {
-      setStatus(chatStatus, "正在准备操作预览…");
+      setStatus(execStatus, "正在准备操作预览…");
       const operation = await callAPI("/api/servers/operation/prepare", "POST", { server_id: page.dataset.serverId, command });
       const description = `${operation.server_name} (${operation.user}@${operation.address}:${operation.port}) · 使用 SSH 登录账户权限`;
       pendingOperation = { id: operation.operation_id, description, command: operation.command };
       operationDescription.textContent = description;
-      operationCommand.textContent = `远端命令：${operation.command}`;
-      setStatus(chatStatus, "");
+      operationCommand.textContent = `远端命令：\n${operation.command}`;
+      setStatus(execStatus, "");
     } catch (error) {
-      setStatus(chatStatus, error.message, true);
+      setStatus(execStatus, error.message, true);
     } finally {
       operating = false;
       updateControls();
@@ -357,62 +361,61 @@ function setupChat(page) {
     pendingOperation = null;
     operating = true;
     updateControls();
-    const entry = document.createElement("article");
-    const heading = document.createElement("p");
-    const output = document.createElement("pre");
-    heading.className = "message-text chat-reply";
-    heading.textContent = `${description}\n${command}`;
-    output.className = "operation-output";
-    output.setAttribute("aria-label", "远端命令输出");
-    entry.append(heading, output);
-    answers.append(entry);
-    answers.scrollTop = answers.scrollHeight;
+    execOutput.textContent = "";
+    const banner = document.createElement("div");
+    banner.className = "exec-banner";
+    banner.textContent = `$ ${command}\n${description}\n\n`;
+    execOutput.append(banner);
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
     function appendOutput(kind, text) {
       if (!text) return;
-      const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
+      const atBottom = execOutput.scrollHeight - execOutput.scrollTop - execOutput.clientHeight < 48;
       const chunk = document.createElement("span");
       chunk.className = `operation-${kind}`;
       chunk.textContent = text;
-      output.append(chunk);
-      if (atBottom) answers.scrollTop = answers.scrollHeight;
+      execOutput.append(chunk);
+      if (atBottom) execOutput.scrollTop = execOutput.scrollHeight;
     }
     try {
-      setStatus(chatStatus, "正在执行已确认的操作…");
+      setStatus(execStatus, "正在执行已确认的操作…");
       await readEventStream("/api/servers/operation/execute", { operation_id: id }, undefined, ({ type, data, text }) => {
         if (type === "stdout" || type === "stderr") {
           const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
           appendOutput(type, decoders[type].decode(bytes, { stream: true }));
         } else if (type === "status") {
-          setStatus(chatStatus, text);
+          setStatus(execStatus, text);
         } else if (type === "notice") {
           appendOutput(type, `\n${text}\n`);
         }
       });
-      setStatus(chatStatus, "命令执行成功。");
+      setStatus(execStatus, "命令执行成功。");
     } catch (error) {
-      setStatus(chatStatus, error.message, true);
+      setStatus(execStatus, error.message, true);
     } finally {
       for (const [kind, decoder] of Object.entries(decoders)) appendOutput(kind, decoder.decode());
       operating = false;
       updateControls();
-      question.focus();
+      execCommandInput.focus();
     }
   });
 
   cancelAction?.addEventListener("click", () => {
     pendingOperation = null;
-    setStatus(chatStatus, "已取消操作。");
+    setStatus(execStatus, "已取消操作。");
     updateControls();
-    question.focus();
+    execCommandInput.focus();
   });
 
   function prepareSelectedOperation() {
-    return previewOperation(operationCommandInput.value.trim());
+    return previewOperation(execCommandInput.value);
   }
   prepareAction?.addEventListener("click", prepareSelectedOperation);
-  operationPanel?.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || !event.target.matches("input")) return;
+  clearOutput?.addEventListener("click", () => {
+    execOutput.textContent = "";
+  });
+  execCommandInput?.addEventListener("input", updateControls);
+  execCommandInput?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.ctrlKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (!prepareAction.disabled) prepareSelectedOperation();
   });
@@ -431,15 +434,14 @@ function setupChat(page) {
     const text = question.value.trim();
     const requestedCommand = text.match(/^\/(?:exec|run)\s+(.+)$/s);
     if (requestedCommand) {
-      if (!operationPanel) {
+      if (!canOperate) {
         setStatus(chatStatus, "这台服务器是只读操作。可在服务器列表切换为执行操作。", true);
         return;
       }
-      await previewOperation(requestedCommand[1].trim());
-      if (pendingOperation && question.value.trim() === text) {
-        question.value = "";
-        updateControls();
-      }
+      execCommandInput.value = requestedCommand[1].trim();
+      question.value = "";
+      updateControls();
+      await previewOperation(execCommandInput.value);
       return;
     }
     if (!text || [...text].length > 4000) {

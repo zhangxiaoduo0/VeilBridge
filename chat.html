@@ -13,22 +13,38 @@
       <div>
         <h1>{{.Server.Name}}</h1>
         <p class="server-subtitle technical">{{.Server.User}} @ {{.Server.Address}} · 端口 {{.Server.Port}}</p>
-        <p class="server-subtitle technical">{{if eq .Server.AccessMode "operations"}}操作权限{{else}}只读权限{{end}}</p>
+        <p class="server-subtitle technical">{{if eq .Server.AccessMode "operations"}}执行操作 · 命令执行前需预览并确认{{else}}只读操作 · 仅分析日志与资源{{end}}</p>
       </div>
       <nav aria-label="控制台"><a href="/">返回服务器列表</a></nav>
     </header>
-    <section class="socket-chat" aria-label="实时聊天窗口">
-      <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite"></section>
-      <form id="question-form" class="socket-composer" method="post">
-        {{if eq .Server.AccessMode "operations"}}
-        <details class="management-actions" id="management-actions" open>
-          <summary>执行操作 · 使用 {{.Server.User}} 的 SSH 权限</summary>
-          <div class="actions">
-            <label>远程命令<input id="operation-command-input" maxlength="2048" placeholder="apt-get install -y nginx · sed -i s/old/new/ /path/file.conf" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-            <button type="button" class="secondary" id="prepare-operation">预览命令</button>
+    {{if eq .Server.AccessMode "operations"}}
+    <div class="live-workspace">
+      <section class="socket-chat" aria-label="实时问答">
+        <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite"></section>
+        <form id="question-form" class="socket-composer" method="post">
+          <label class="visually-hidden" for="question">发送消息</label>
+          <textarea id="question" required rows="2" maxlength="4000" placeholder="向 AI 提问当前进程、资源或日志… Enter 发送，Shift+Enter 换行"></textarea>
+          <div class="socket-actions">
+            <p class="form-status" id="chat-status" role="status"></p>
+            <button type="button" class="secondary" id="stop-chat" hidden>停止</button>
+            <button type="submit" id="send-chat" aria-label="发送消息">发送 ↑</button>
           </div>
-          <p class="technical">通过现有 SSH 客户端以 {{.Server.User}} 执行远端 shell 命令。先检查命令，再预览并确认；执行权限由 SSH 账户及服务器授权决定。</p>
-        </details>
+        </form>
+      </section>
+      <section class="exec-panel" aria-labelledby="exec-title">
+        <div class="exec-head">
+          <h2 id="exec-title">远程命令执行</h2>
+          <span class="badge">执行操作</span>
+        </div>
+        <p class="technical">以 {{.Server.User}} 的 SSH 权限运行，支持多行命令（原样发送，不做拼接）。执行前必须预览并确认。</p>
+        <label class="exec-command-label" for="exec-command">远程命令（支持多行，Ctrl+Enter 预览）</label>
+        <textarea id="exec-command" rows="8" maxlength="8000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="apt-get update
+apt-get install -y nginx
+systemctl enable --now nginx"></textarea>
+        <div class="exec-actions">
+          <p class="form-status" id="exec-status" role="status"></p>
+          <button type="button" id="prepare-operation">预览命令</button>
+        </div>
         <div class="operation-confirmation" id="operation-confirmation" hidden>
           <p id="operation-description"></p>
           <pre id="operation-command"></pre>
@@ -37,7 +53,19 @@
             <button type="button" class="secondary" id="operation-cancel">取消</button>
           </div>
         </div>
-        {{end}}
+        <div class="exec-terminal">
+          <div class="exec-terminal-head">
+            <span>执行输出</span>
+            <button type="button" class="secondary" id="clear-output">清空</button>
+          </div>
+          <pre id="exec-output" role="log" aria-live="polite" aria-label="远端命令输出"></pre>
+        </div>
+      </section>
+    </div>
+    {{else}}
+    <section class="socket-chat" aria-label="实时聊天窗口">
+      <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite"></section>
+      <form id="question-form" class="socket-composer" method="post">
         <label class="visually-hidden" for="question">发送消息</label>
         <textarea id="question" required rows="2" maxlength="4000" placeholder="输入消息… Enter 发送，Shift+Enter 换行"></textarea>
         <div class="socket-actions">
@@ -47,6 +75,7 @@
         </div>
       </form>
     </section>
+    {{end}}
   </main>
 </body>
 </html>

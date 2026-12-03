@@ -176,7 +176,7 @@ func TestChatConfirmationSendsOnlySyntheticSummaryOnce(t *testing.T) {
 		t.Fatalf("could not save model: %d %s", response.Code, response.Body.String())
 	}
 	chatPath := "/chat?server=" + server.ID
-	if response := send(http.MethodGet, chatPath, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `id="send-chat"`) || strings.Contains(response.Body.String(), `id="model-form"`) || strings.Contains(response.Body.String(), `id="chat-scope"`) || strings.Contains(response.Body.String(), `id="management-actions"`) {
+	if response := send(http.MethodGet, chatPath, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `id="send-chat"`) || strings.Contains(response.Body.String(), `id="model-form"`) || strings.Contains(response.Body.String(), `id="chat-scope"`) || strings.Contains(response.Body.String(), `id="prepare-operation"`) {
 		t.Fatalf("chat page failed: %d", response.Code)
 	}
 	if response := send(http.MethodPost, "/api/servers/"+server.ID+"/permission", map[string]string{"access_mode": "operations"}); response.Code != http.StatusNoContent {
@@ -186,7 +186,7 @@ func TestChatConfirmationSendsOnlySyntheticSummaryOnce(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("operations chat page failed: %d", response.Code)
 	}
-	for _, expected := range []string{`id="management-actions"`, `id="operation-command-input"`, `执行操作`} {
+	for _, expected := range []string{`id="prepare-operation"`, `id="exec-command"`, `id="exec-output"`, `id="operation-confirmation"`, `执行操作`} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("operations chat page missing %s", expected)
 		}

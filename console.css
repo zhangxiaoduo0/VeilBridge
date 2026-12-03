@@ -67,7 +67,22 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .management-actions label { flex: 1 1 24rem; }
 .management-actions input, .management-actions select { width: 100%; }
 .operation-confirmation { padding: .75rem; border: 1px solid #dae5e1; border-radius: .5rem; }
-.operation-confirmation pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.operation-confirmation pre { margin: .5rem 0; padding: .6rem .75rem; border-radius: .4rem; background: #f4f8f7; white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 ui-monospace, monospace; }
+.live-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; gap: 1rem; margin-top: 1rem; height: calc(100dvh - 9rem); min-height: 32rem; }
+.live-workspace .socket-chat { margin-top: 0; height: 100%; }
+.exec-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #fff; border: 1px solid #dae5e1; border-radius: .75rem; padding: 1rem; gap: .6rem; }
+.exec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.exec-command-label { font-size: .9rem; font-weight: 600; }
+#exec-command { font: .85rem/1.55 ui-monospace, monospace; resize: vertical; min-height: 8rem; background: #f8fbfa; }
+.exec-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.exec-actions .form-status { margin: 0; font-size: .85rem; }
+.exec-terminal { display: flex; flex-direction: column; flex: 1; min-height: 9rem; border: 1px solid #dae5e1; border-radius: .5rem; overflow: hidden; }
+.exec-terminal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .4rem .6rem; background: #f1f8f6; border-bottom: 1px solid #dae5e1; font-size: .85rem; font-weight: 600; color: #07594e; }
+.exec-terminal-head button { padding: .2rem .55rem; font-size: .8rem; }
+#exec-output { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: .7rem .8rem; background: #0f1b19; color: #d5e8e2; font: .82rem/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#exec-output .exec-banner { display: block; color: #8fd8c6; margin-bottom: .5rem; }
+#exec-output .operation-stderr { color: #ff9b8f; }
+#exec-output .operation-notice { color: #ffce7a; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .operation-output { margin: 0; padding: .65rem .85rem; border-radius: .65rem; background: #f1f8f6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -77,4 +92,7 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
   main { margin: 1rem auto; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   #chat-page { height: calc(100dvh - 2rem); }
+  .live-workspace { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  .live-workspace .socket-chat { height: 60dvh; }
+  .exec-panel { max-height: none; }
 }
