@@ -2,6 +2,8 @@
 body { margin: 0; }
 main { width: min(70rem, calc(100% - 2rem)); margin: 2rem auto; }
 header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; border-bottom: 1px solid #dae5e1; padding-bottom: .85rem; }
+nav a { display: inline-block; border-radius: .4rem; background: #f1f8f6; border: 1px solid #b5cec6; color: #07594e; padding: .4rem .85rem; font-size: .9rem; font-weight: 600; text-decoration: none; }
+nav a:hover { background: #e3f0eb; border-color: #9bb9b0; }
 h1 { margin: 0; font-size: 1.65rem; }
 p { color: #586b68; }
 .badge, .status { display: inline-block; border-radius: 2rem; background: #d7ebe5; color: #07594e; padding: .25rem .7rem; font-size: .85rem; }
