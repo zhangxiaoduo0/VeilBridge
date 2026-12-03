@@ -1,0 +1,13 @@
+[Unit]
+Description=Cover aggregate reporting agent
+
+[Service]
+EnvironmentFile=%h/.config/cover/agent.env
+ExecStart=%h/.local/bin/cover-stats -mode agent -manager-url ${MANAGER_URL} -token-file ${TOKEN_FILE} -node ${NODE_ID}
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

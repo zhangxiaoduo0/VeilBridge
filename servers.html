@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeilBridge · Linux 服务器</title>
+  <link rel="stylesheet" href="/console.css">
+  <link rel="stylesheet" href="/dialogs.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>VeilBridge</h1>
+      <nav aria-label="控制台"><a href="/status">Cover 审计统计</a></nav>
+    </header>
+    <div class="workspace">
+      <section class="panel" aria-labelledby="servers-title">
+        <div class="section-head">
+          <h2 id="servers-title">Linux 服务器</h2>
+          <div class="actions">
+            <label>搜索 <input id="server-filter" type="search" placeholder="名称或主机"></label>
+            <label>权限<select id="access-filter"><option value="">全部</option><option value="read_only">只读</option><option value="operations">操作</option></select></label>
+          </div>
+        </div>
+        <p>选择服务器，对当前进程、资源和近期告警提问。</p>
+        <p id="server-status" role="status"></p>
+        {{if .Servers}}
+        <ul class="server-list" id="server-list">
+          {{range .Servers}}
+          <li data-server-id="{{.ID}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
+            <div class="server-details">
+              <a class="server-name" href="/chat?server={{.ID}}">{{.Name}}</a>
+              <span class="technical">{{.User}} @ {{.Address}} · 端口 {{.Port}} · {{if eq .AccessMode "operations"}}执行操作{{else}}只读操作{{end}} · {{if eq .AuthMethod "password"}}密码登录{{else if eq .AuthMethod "key"}}私钥登录{{else}}本机 OpenSSH{{end}}</span>
+            </div>
+            <div class="actions">
+              <button type="button" class="secondary" data-action="test">测试 SSH</button>
+              <button type="button" class="secondary" data-action="permission">切为{{if eq .AccessMode "operations"}}只读{{else}}执行{{end}}</button>
+              {{if .AuthMethod}}<button type="button" class="secondary" data-action="credentials">填写凭据</button><button type="button" class="secondary" data-action="fingerprint">设置主机指纹</button>{{end}}
+              <button type="button" class="secondary" data-action="delete">移除</button>
+            </div>
+          </li>
+          {{end}}
+        </ul>
+        <p id="server-no-matches" hidden>没有匹配的服务器。</p>
+        {{else}}
+        <p>尚未添加服务器。</p>
+        {{end}}
+      </section>
+      <section class="panel" aria-labelledby="add-title">
+        <h2 id="add-title">添加服务器</h2>
+        <form id="server-form" class="field-grid" method="post">
+          <label>名称<input name="name" required maxlength="80" placeholder="例如 生产 Web"></label>
+          <label>主机名或 IP<input name="address" required maxlength="253" spellcheck="false"></label>
+          <div class="split-fields">
+            <label>SSH 账户<input name="user" required maxlength="64" spellcheck="false" autocomplete="username"></label>
+            <label>端口<input name="port" type="number" min="1" max="65535" value="22" required></label>
+          </div>
+          <fieldset class="field-grid auth-fields">
+            <legend>登录方式</legend>
+            <label class="radio-option"><input type="radio" name="auth_method" value="password" checked> 密码登录</label>
+            <label class="radio-option"><input type="radio" name="auth_method" value="key"> 私钥文件登录</label>
+            <label id="password-field">密码<input name="password" type="password" required maxlength="4096" autocomplete="new-password"></label>
+            <label id="private-key-field" hidden>SSH 私钥文件<input name="private_key_file" type="file" disabled></label>
+            <label id="passphrase-field" hidden>私钥口令（如需要）<input name="passphrase" type="password" maxlength="4096" autocomplete="new-password" disabled></label>
+            <label>已核对的 SSH 主机指纹（可选）<input name="host_fingerprint" spellcheck="false" placeholder="SHA256:…"></label>
+          </fieldset>
+          <fieldset class="field-grid auth-fields">
+            <legend>服务器权限</legend>
+            <label class="radio-option"><input type="radio" name="access_mode" value="read_only" checked> 只读操作</label>
+            <label class="radio-option"><input type="radio" name="access_mode" value="operations"> 执行操作</label>
+            <p class="technical">执行操作直接使用该 SSH 登录用户运行命令，可安装软件或修改配置；命令执行前需预览并确认。远程权限取决于服务器端的 SSH 账户设置。</p>
+          </fieldset>
+          <p class="technical">指纹留空时使用本机 known_hosts。密码和私钥仅保留到 VeilBridge 退出。</p>
+          <button type="submit">保存服务器</button>
+          <p class="form-status" id="add-status" role="status"></p>
+        </form>
+      </section>
+    </div>
+    <details class="panel model-settings">
+      <summary>Magpie 网关与模型</summary>
+      <form id="model-form" class="field-grid" method="post" data-saved-gateway="{{.Gateway}}" data-saved-model="{{.Model}}">
+        <label>本机 OpenAI 兼容地址<input id="gateway" type="url" value="{{.Gateway}}" required spellcheck="false"></label>
+        <button class="secondary" type="button" id="load-models">读取模型列表</button>
+        <label>模型
+          <select id="models" required disabled>
+            {{if .Model}}<option value="{{.Model}}">{{.Model}}</option>{{else}}<option value="">请先读取模型列表</option>{{end}}
+          </select>
+        </label>
+        <button type="submit" id="save-model" disabled>保存模型设置</button>
+        <p class="form-status" id="model-status" role="status">{{if .Model}}当前使用 {{.Model}}{{else}}尚未保存模型。{{end}}</p>
+      </form>
+    </details>
+    <dialog id="credentials-dialog" aria-labelledby="credentials-title">
+      <form id="credentials-form" method="dialog" class="field-grid">
+        <h2 id="credentials-title">填写 SSH 凭据</h2>
+        <label data-credential="password">SSH 密码<input name="password" type="password" autocomplete="off" maxlength="4096"></label>
+        <label data-credential="key" hidden>SSH 私钥文件<input name="private_key_file" type="file" disabled></label>
+        <label data-credential="key" hidden>私钥口令（如需要）<input name="passphrase" type="password" autocomplete="off" maxlength="4096" disabled></label>
+        <label data-credential="fingerprint" hidden>SSH 主机指纹<input name="host_fingerprint" spellcheck="false" placeholder="SHA256:…" disabled></label>
+        <div class="actions">
+          <button type="submit">保存凭据</button>
+          <button type="button" class="secondary" id="credentials-cancel">取消</button>
+        </div>
+        <p id="credentials-status" class="form-status" role="status"></p>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

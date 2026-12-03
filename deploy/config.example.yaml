@@ -1,0 +1,28 @@
+listen: "127.0.0.1:8317"
+upstream: ""
+network:
+  allow_remote: false
+media:
+  images: block
+detectors:
+  regex:
+    enabled: true
+  llm_fallback:
+    enabled: false
+rules:
+  deny_private_key:
+    pattern: '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----'
+    action: block
+    priority: 1000
+  redact_credentials:
+    keys: [password, passwd, passphrase, api_key, access_token, client_secret, private_key]
+    action: redact
+    priority: 200
+  allow_fixture_email:
+    pattern: '\bsample@example\.invalid\b'
+    action: allow
+    priority: 150
+  replace_internal_address:
+    keys: [db_host, internal_host, server_ip]
+    action: placeholder
+    priority: 100

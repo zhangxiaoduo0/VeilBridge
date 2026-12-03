@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Server.Name}} · VeilBridge</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="chat-page" data-server-id="{{.Server.ID}}" data-access-mode="{{if eq .Server.AccessMode "operations"}}operations{{else}}read_only{{end}}">
+    <header>
+      <div>
+        <h1>{{.Server.Name}}</h1>
+        <p class="server-subtitle technical">{{.Server.User}} @ {{.Server.Address}} · 端口 {{.Server.Port}}</p>
+        <p class="server-subtitle technical">{{if eq .Server.AccessMode "operations"}}操作权限{{else}}只读权限{{end}}</p>
+      </div>
+      <nav aria-label="控制台"><a href="/">返回服务器列表</a></nav>
+    </header>
+    <section class="socket-chat" aria-label="实时聊天窗口">
+      <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite"></section>
+      <form id="question-form" class="socket-composer" method="post">
+        {{if eq .Server.AccessMode "operations"}}
+        <details class="management-actions" id="management-actions" open>
+          <summary>执行操作 · 使用 {{.Server.User}} 的 SSH 权限</summary>
+          <div class="actions">
+            <label>远程命令<input id="operation-command-input" maxlength="2048" placeholder="apt-get install -y nginx · sed -i s/old/new/ /path/file.conf" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+            <button type="button" class="secondary" id="prepare-operation">预览命令</button>
+          </div>
+          <p class="technical">通过现有 SSH 客户端以 {{.Server.User}} 执行远端 shell 命令。先检查命令，再预览并确认；执行权限由 SSH 账户及服务器授权决定。</p>
+        </details>
+        <div class="operation-confirmation" id="operation-confirmation" hidden>
+          <p id="operation-description"></p>
+          <pre id="operation-command"></pre>
+          <div class="actions">
+            <button type="button" id="operation-confirm">确认执行</button>
+            <button type="button" class="secondary" id="operation-cancel">取消</button>
+          </div>
+        </div>
+        {{end}}
+        <label class="visually-hidden" for="question">发送消息</label>
+        <textarea id="question" required rows="2" maxlength="4000" placeholder="输入消息… Enter 发送，Shift+Enter 换行"></textarea>
+        <div class="socket-actions">
+          <p class="form-status" id="chat-status" role="status"></p>
+          <button type="button" class="secondary" id="stop-chat" hidden>停止</button>
+          <button type="submit" id="send-chat" aria-label="发送消息">发送 ↑</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxServers = 500
+
+var serverIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var sshUserPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+
+type serverRecord struct {
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name"`
+	Address         string `json:"address"`
+	Port            int    `json:"port"`
+	User            string `json:"user"`
+	AuthMethod      string `json:"auth_method,omitempty"`
+	AccessMode      string `json:"access_mode"`
+	HostFingerprint string `json:"host_fingerprint,omitempty"`
+	JournalUnit     string `json:"journal_unit,omitempty"`
+	IdentityFile    string `json:"identity_file,omitempty"`
+	credential      sshCredential
+	revision        uint64
+}
+
+func (server *serverRecord) validate() error {
+	server.Name = strings.TrimSpace(server.Name)
+	server.Address = strings.TrimSpace(server.Address)
+	server.User = strings.TrimSpace(server.User)
+	server.IdentityFile = strings.TrimSpace(server.IdentityFile)
+	server.HostFingerprint = strings.TrimSpace(server.HostFingerprint)
+	if server.Name == "" || len([]rune(server.Name)) > 80 || strings.ContainsAny(server.Name, "\r\n\x00") {
+		return errors.New("服务器名称需为 1–80 个字符")
+	}
+	if !hostPattern.MatchString(server.Address) && net.ParseIP(server.Address) == nil {
+		return errors.New("请输入不含端口的 IP 地址或主机名")
+	}
+	if !sshUserPattern.MatchString(server.User) || server.Port < 1 || server.Port > 65535 {
+		return errors.New("SSH 用户或端口无效")
+	}
+	if server.AuthMethod != "" && server.AuthMethod != "password" && server.AuthMethod != "key" {
+		return errors.New("请选择密码或私钥登录")
+	}
+	if server.AccessMode == "" {
+		server.AccessMode = "read_only"
+	}
+	if server.AccessMode != "read_only" && server.AccessMode != "operations" {
+		return errors.New("请选择只读或操作权限")
+	}
+	if server.HostFingerprint != "" && !validHostFingerprint(server.HostFingerprint) {
+		return errors.New("SSH 主机指纹应为 SHA256 格式")
+	}
+	if server.AuthMethod == "" && server.IdentityFile != "" && (!filepath.IsAbs(server.IdentityFile) || strings.ContainsAny(server.IdentityFile, "\r\n\x00%")) {
+		return errors.New("旧配置中的 SSH 私钥路径无效")
+	}
+	return nil
+}
+
+type serverOperation struct {
+	Command string `json:"command"`
+}
+
+func (operation serverOperation) command() (string, error) {
+	command := strings.TrimSpace(operation.Command)
+	if command == "" || len(command) > 8192 || strings.ContainsRune(command, '\x00') {
+		return "", errors.New("请输入不超过 8192 字节的远程命令")
+	}
+	return command, nil
+}
+
+func executeOperation(ctx context.Context, server serverRecord, operation serverOperation, stdout, stderr io.Writer) error {
+	if server.AccessMode != "operations" {
+		return errors.New("此服务器配置为只读权限")
+	}
+	command, err := operation.command()
+	if err != nil {
+		return err
+	}
+	return runSSHCommand(ctx, server, command, stdout, stderr)
+}
+
+type localConfig struct {
+	Servers []serverRecord `json:"servers"`
+	Model   modelConfig    `json:"model"`
+}
+
+type configStore struct {
+	mu          sync.Mutex
+	path        string
+	credentials map[string]sshCredential
+	revision    uint64
+}
+
+func (store *configStore) load() (localConfig, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.read()
+}
+
+func (store *configStore) read() (localConfig, error) {
+	config := localConfig{Servers: []serverRecord{}, Model: modelConfig{Gateway: defaultMagpieGateway}}
+	file, err := os.Open(store.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return config, nil
+	}
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+	contents, err := readBounded(file, 1<<20)
+	if err != nil {
+		return config, err
+	}
+	if err := decodeJSON(bytes.NewReader(contents), &config, true); err != nil {
+		return config, err
+	}
+	if config.Servers == nil {
+		config.Servers = []serverRecord{}
+	}
+	if config.Model.Gateway == "" {
+		config.Model.Gateway = defaultMagpieGateway
+	}
+	for index := range config.Servers {
+		server := &config.Servers[index]
+		if server.AccessMode == "" {
+			server.AccessMode = "read_only"
+		}
+		server.credential = store.credentials[server.ID]
+		server.revision = store.revision
+	}
+	sort.SliceStable(config.Servers, func(left, right int) bool {
+		return strings.ToLower(config.Servers[left].Name) < strings.ToLower(config.Servers[right].Name)
+	})
+	return config, nil
+}
+
+func (store *configStore) change(edit func(*localConfig) error) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	config, err := store.read()
+	if err != nil {
+		return err
+	}
+	if err := edit(&config); err != nil {
+		return err
+	}
+	directory := filepath.Dir(store.path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(directory, ".veilbridge-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	writeErr := encoder.Encode(config)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Rename(file.Name(), store.path); err != nil {
+		return err
+	}
+	store.revision++
+	store.credentials = make(map[string]sshCredential)
+	for _, server := range config.Servers {
+		if server.credential.auth != nil {
+			store.credentials[server.ID] = server.credential
+		}
+	}
+	return nil
+}
+
+func (store *configStore) setCredential(identifier string, input sshLoginInput) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	config, err := store.read()
+	if err != nil {
+		return err
+	}
+	server, exists := config.server(identifier)
+	if !exists {
+		return os.ErrNotExist
+	}
+	credential, err := input.credential(server.AuthMethod)
+	if err != nil {
+		return err
+	}
+	if store.credentials == nil {
+		store.credentials = make(map[string]sshCredential)
+	}
+	store.credentials[identifier] = credential
+	store.revision++
+	return nil
+}
+
+func (config localConfig) server(identifier string) (serverRecord, bool) {
+	for _, server := range config.Servers {
+		if server.ID == identifier {
+			return server, true
+		}
+	}
+	return serverRecord{}, false
+}
+
+func randomID() (string, error) {
+	var identifier [16]byte
+	_, err := rand.Read(identifier[:])
+	return hex.EncodeToString(identifier[:]), err
+}
+
+func readBounded(reader io.Reader, limit int64) ([]byte, error) {
+	contents, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err == nil && int64(len(contents)) > limit {
+		return nil, errors.New("数据超出大小限制")
+	}
+	return contents, err
+}
+
+type journalEntry struct {
+	Priority string `json:"PRIORITY"`
+	Message  any    `json:"MESSAGE"`
+}
+
+type logSummary struct {
+	Entries    int            `json:"entries"`
+	Priorities map[string]int `json:"priorities"`
+	Categories map[string]int `json:"categories"`
+}
+
+var logCategories = []struct {
+	Name  string
+	Terms []string
+}{
+	{"timeout", []string{"timeout", "timed out", "deadline exceeded"}},
+	{"connection_failure", []string{"connection refused", "connection reset", "broken pipe", "unreachable"}},
+	{"permission_failure", []string{"permission denied", "access denied", "unauthorized"}},
+	{"resource_exhaustion", []string{"out of memory", "no space left", "too many open files"}},
+	{"http_5xx", []string{" 500 ", " 502 ", " 503 ", " 504 ", "bad gateway", "service unavailable"}},
+}
+
+func summarizeJournal(contents []byte) (logSummary, error) {
+	summary := logSummary{Priorities: map[string]int{}, Categories: map[string]int{}}
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	for {
+		var entry journalEntry
+		if err := decoder.Decode(&entry); errors.Is(err, io.EOF) {
+			return summary, nil
+		} else if err != nil || len(entry.Priority) != 1 || entry.Priority[0] < '0' || entry.Priority[0] > '4' || summary.Entries >= 120 {
+			return logSummary{}, errors.New("服务器返回的日志格式异常")
+		}
+		summary.Entries++
+		summary.Priorities[entry.Priority]++
+		message, _ := entry.Message.(string)
+		message = strings.ToLower(message)
+		matched := false
+		for _, category := range logCategories {
+			for _, term := range category.Terms {
+				if strings.Contains(message, term) {
+					summary.Categories[category.Name]++
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			summary.Categories["unclassified"]++
+		}
+	}
+}
+
+type sshOutputWriter func([]byte) (int, error)
+
+func (write sshOutputWriter) Write(data []byte) (int, error) { return write(data) }
+
+func runSSH(parent context.Context, server serverRecord, remoteCommand string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, 18*time.Second)
+	defer cancel()
+	var output bytes.Buffer
+	var tooLarge bool
+	stdout := sshOutputWriter(func(data []byte) (int, error) {
+		if output.Len()+len(data) > 256<<10 {
+			tooLarge = true
+			cancel()
+			return 0, errors.New("数据超出大小限制")
+		}
+		return output.Write(data)
+	})
+	err := runSSHCommand(ctx, server, remoteCommand, stdout, io.Discard)
+	if tooLarge {
+		return nil, errors.New("数据超出大小限制")
+	}
+	return output.Bytes(), err
+}
+
+func runSSHCommand(ctx context.Context, server serverRecord, remoteCommand string, stdout, stderr io.Writer) error {
+	if err := server.validate(); err != nil {
+		return err
+	}
+	if server.AuthMethod != "" {
+		return runCredentialSSH(ctx, server, remoteCommand, stdout, stderr)
+	}
+	args := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=8", "-p", fmt.Sprint(server.Port), "-l", server.User}
+	if server.IdentityFile != "" {
+		args = append(args, "-i", server.IdentityFile, "-o", "IdentitiesOnly=yes")
+	}
+	command := exec.CommandContext(ctx, "ssh", append(args, "--", server.Address, remoteCommand)...)
+	command.WaitDelay = time.Second
+	command.Stdout, command.Stderr = stdout, stderr
+	err := command.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+const journalCommand = "LC_ALL=C journalctl --quiet --no-pager --since '30 minutes ago' --lines=120 --priority=warning --output=json --output-fields=PRIORITY,MESSAGE"
+
+func collectJournal(ctx context.Context, server serverRecord) (logSummary, error) {
+	contents, err := runSSH(ctx, server, journalCommand)
+	var loginErr sshLoginError
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &loginErr) {
+		return logSummary{}, err
+	}
+	if err != nil {
+		return logSummary{}, errors.New("无法读取服务器日志，请检查 SSH、journalctl 及账户的日志读取权限")
+	}
+	return summarizeJournal(contents)
+}
+
+func testSSH(ctx context.Context, server serverRecord) error {
+	contents, err := runSSH(ctx, server, "printf 'VEILBRIDGE_SSH_OK\\n'")
+	if err == nil && strings.TrimSpace(string(contents)) != "VEILBRIDGE_SSH_OK" {
+		return errors.New("unexpected SSH probe response")
+	}
+	return err
+}

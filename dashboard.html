@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="30">
+  <title>Cover 本地管理</title>
+  <link rel="stylesheet" href="/console.css">
+</head>
+<body>
+  <main>
+    <header><h1>Cover 本地管理</h1><a href="/">服务器列表</a><span class="badge {{if not .CoverOnline}}offline{{end}}">代理{{if .CoverOnline}}可用{{else}}未响应{{end}}</span></header>
+    {{if .AuditError}}
+    <section class="empty" role="alert"><strong>审计日志暂不可读</strong></section>
+    {{else if .Audit.Available}}
+    <p>{{if .Audit.Partial}}最近 1 MiB 内的完整审计事件{{else}}当前日志中的完整审计事件{{end}} · 每 30 秒刷新</p>
+    <dl class="cards">
+      <div class="card"><dt>请求事件</dt><dd>{{.Audit.Requests}}</dd></div>
+      <div class="card"><dt>脱敏替换</dt><dd>{{.Audit.Replaced}}</dd></div>
+      <div class="card"><dt>失败事件</dt><dd>{{.Audit.Failures}}</dd></div>
+      <div class="card"><dt>P95 延迟</dt><dd>{{if .Audit.P95}}{{.Audit.P95}} ms{{else}}—{{end}}</dd></div>
+    </dl>
+    {{if .Audit.Statuses}}
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">HTTP 状态码</th><th scope="col">事件数</th></tr></thead>
+      <tbody>{{range $status, $count := .Audit.Statuses}}<tr><th scope="row">{{$status}}</th><td>{{$count}}</td></tr>{{end}}</tbody>
+    </table></div>
+    {{end}}
+    {{else}}
+    <section class="empty"><strong>等待 Cover 生成审计日志</strong></section>
+    {{end}}
+    <footer>数据来源：本地审计日志。集中上报由独立 Agent 管理。</footer>
+  </main>
+</body>
+</html>

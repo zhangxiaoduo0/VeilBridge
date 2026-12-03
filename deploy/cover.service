@@ -1,0 +1,12 @@
+[Unit]
+Description=Cover LLM privacy proxy
+
+[Service]
+ExecStart=%h/.local/bin/cover start
+Restart=on-failure
+TimeoutStopSec=40
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

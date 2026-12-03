@@ -1,0 +1,10 @@
+[Unit]
+Description=Cover statistics dashboard
+
+[Service]
+ExecStart=%h/.local/bin/cover-stats
+Restart=on-failure
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

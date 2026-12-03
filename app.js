@@ -1,0 +1,495 @@
+"use strict";
+
+async function callAPI(path, method = "GET", payload) {
+  const options = { method, cache: "no-store" };
+  if (payload !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    throw new Error((await response.text()).trim() || `请求失败（HTTP ${response.status}）`);
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+function setStatus(element, text, failed = false) {
+  element.textContent = text;
+  element.classList.toggle("error", failed);
+}
+
+function setupServers(form) {
+  const addStatus = document.querySelector("#add-status");
+  const addButton = form.querySelector("button");
+  const authenticationInputs = [...form.querySelectorAll('input[name="auth_method"]')];
+  const passwordField = document.querySelector("#password-field");
+  const keyField = document.querySelector("#private-key-field");
+  const passphraseField = document.querySelector("#passphrase-field");
+  const passwordInput = passwordField.querySelector("input");
+  const keyInput = keyField.querySelector("input");
+  const passphraseInput = passphraseField.querySelector("input");
+  for (const input of authenticationInputs) {
+    input.addEventListener("change", () => {
+      const useKey = input.value === "key" && input.checked;
+      passwordField.hidden = useKey;
+      keyField.hidden = !useKey;
+      passphraseField.hidden = !useKey;
+      passwordInput.required = !useKey;
+      passwordInput.disabled = useKey;
+      keyInput.required = useKey;
+      keyInput.disabled = !useKey;
+      passphraseInput.disabled = !useKey;
+    });
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const server = {
+      name: fields.get("name"),
+      address: fields.get("address"),
+      user: fields.get("user"),
+      port: Number(fields.get("port")),
+      auth_method: fields.get("auth_method"),
+      access_mode: fields.get("access_mode"),
+      host_fingerprint: fields.get("host_fingerprint"),
+    };
+    const login = { password: fields.get("password"), passphrase: fields.get("passphrase") };
+    const keyFile = keyInput.files[0];
+    addButton.disabled = true;
+    setStatus(addStatus, "正在保存…");
+    try {
+      if (server.auth_method === "key") {
+        if (!keyFile) throw new Error("请选择 SSH 私钥文件。");
+        if (keyFile.size > 24 * 1024) throw new Error("私钥文件不能超过 24 KiB。");
+        login.private_key = await keyFile.text();
+      }
+      await callAPI("/api/servers", "POST", { server, ...login });
+      login.password = "";
+      login.private_key = "";
+      login.passphrase = "";
+      passwordInput.value = "";
+      keyInput.value = "";
+      passphraseInput.value = "";
+      window.location.reload();
+    } catch (error) {
+      setStatus(addStatus, error.message, true);
+      addButton.disabled = false;
+    }
+  });
+
+  const list = document.querySelector("#server-list");
+  if (!list) return;
+  const filter = document.querySelector("#server-filter");
+  const accessFilter = document.querySelector("#access-filter");
+  const noMatches = document.querySelector("#server-no-matches");
+  const status = document.querySelector("#server-status");
+  function applyFilters() {
+    const query = filter.value.trim().toLowerCase();
+    let visible = 0;
+    for (const row of list.children) {
+      row.hidden = !row.dataset.search.toLowerCase().includes(query) ||
+        (accessFilter.value !== "" && row.dataset.accessMode !== accessFilter.value);
+      if (!row.hidden) visible++;
+    }
+    noMatches.hidden = visible > 0;
+  }
+  filter.addEventListener("input", applyFilters);
+  accessFilter.addEventListener("change", applyFilters);
+  list.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const row = button.closest("[data-server-id]");
+    const name = row.querySelector(".server-name").textContent;
+    const path = `/api/servers/${row.dataset.serverId}`;
+    const remove = button.dataset.action === "delete";
+    const updateCredentials = button.dataset.action === "credentials";
+    const updateFingerprint = button.dataset.action === "fingerprint";
+    const updatePermission = button.dataset.action === "permission";
+    const nextMode = row.dataset.accessMode === "operations" ? "read_only" : "operations";
+    if (remove && !window.confirm(`从 VeilBridge 移除「${name}」？`)) return;
+    if (updatePermission && nextMode === "operations" && !window.confirm(`允许「${name}」通过 SSH 使用登录账户权限执行远程命令？执行前仍需确认。`)) return;
+    const rowButtons = row.querySelectorAll("button");
+    rowButtons.forEach((control) => { control.disabled = true; });
+    setStatus(status, updatePermission ? `正在更新 ${name} 的权限…` : remove ? `正在移除 ${name}…` : updateCredentials ? `正在更新 ${name} 的登录凭据…` : updateFingerprint ? `正在设置 ${name} 的 SSH 主机指纹…` : `正在测试 ${name} 的 SSH…`);
+    try {
+      if (remove) {
+        await callAPI(path, "DELETE", {});
+        window.location.reload();
+      } else if (updatePermission) {
+        await callAPI(`${path}/permission`, "POST", { access_mode: nextMode });
+        window.location.reload();
+      } else if (updateCredentials || updateFingerprint) {
+        const useKey = row.dataset.authMethod === "key";
+        const dialog = document.querySelector("#credentials-dialog");
+        const credentialForm = document.querySelector("#credentials-form");
+        const title = document.querySelector("#credentials-title");
+        const tip = document.querySelector("#credentials-status");
+        const submit = credentialForm.querySelector('button[type="submit"]');
+        const cancel = document.querySelector("#credentials-cancel");
+        credentialForm.reset();
+        title.textContent = updateFingerprint ? "设置 SSH 主机指纹" : "填写 SSH 凭据";
+        submit.textContent = updateFingerprint ? "保存指纹" : "保存凭据";
+        setStatus(tip, updateFingerprint ? "请粘贴在可信服务器控制台核对过的 SHA256 指纹。" : "");
+        let saved = false;
+        const fieldGroup = updateFingerprint ? "fingerprint" : useKey ? "key" : "password";
+        for (const field of credentialForm.querySelectorAll("[data-credential]")) {
+          const active = field.dataset.credential === fieldGroup;
+          const input = field.querySelector("input");
+          field.hidden = !active;
+          input.disabled = !active;
+          input.required = active && input.name !== "passphrase";
+        }
+        await new Promise((resolve) => {
+          dialog.addEventListener("close", () => {
+            credentialForm.reset();
+            credentialForm.onsubmit = null;
+            cancel.onclick = null;
+            dialog.oncancel = null;
+            resolve();
+          }, { once: true });
+          cancel.onclick = () => dialog.close();
+          dialog.oncancel = (cancelEvent) => {
+            if (submit.disabled) cancelEvent.preventDefault();
+          };
+          credentialForm.onsubmit = async (submitEvent) => {
+            submitEvent.preventDefault();
+            submit.disabled = true;
+            cancel.disabled = true;
+            const fields = new FormData(credentialForm);
+            try {
+              if (updateFingerprint) {
+                await callAPI(`${path}/fingerprint`, "POST", { host_fingerprint: fields.get("host_fingerprint") });
+              } else if (useKey) {
+                const selected = fields.get("private_key_file");
+                if (!selected?.size || selected.size > 24 * 1024) throw new Error("请选择不超过 24 KiB 的 SSH 私钥文件。");
+                await callAPI(`${path}/credentials`, "POST", { private_key: await selected.text(), passphrase: fields.get("passphrase") });
+              } else {
+                await callAPI(`${path}/credentials`, "POST", { password: fields.get("password") });
+              }
+              saved = true;
+              dialog.close();
+            } catch (error) {
+              setStatus(tip, error.message, true);
+            } finally {
+              submit.disabled = false;
+              cancel.disabled = false;
+            }
+          };
+          dialog.showModal();
+        });
+        const fieldName = updateFingerprint ? "主机指纹" : "登录凭据";
+        setStatus(status, saved ? `${name} 的${fieldName}已保存。` : "");
+      } else {
+        await callAPI(`${path}/test`, "POST", {});
+        setStatus(status, `${name} 的 SSH 已连接。`);
+      }
+    } catch (error) {
+      setStatus(status, `${name} · ${error.message}`, true);
+    } finally {
+      rowButtons.forEach((control) => { control.disabled = false; });
+    }
+  });
+}
+
+async function readEventStream(path, payload, signal, onEvent) {
+  const response = await fetch(path, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) throw new Error((await response.text()).trim() || `请求失败（HTTP ${response.status}）`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (pending + decoder.decode(value, { stream: true })).split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "done") return;
+        if (event.type === "error") throw new Error(event.text);
+        onEvent(event);
+      }
+    }
+    throw new Error("连接在完成前中断，结果未确认。");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+function setupModelSettings(modelForm) {
+  const gateway = document.querySelector("#gateway");
+  const models = document.querySelector("#models");
+  const loadModels = document.querySelector("#load-models");
+  const saveModel = document.querySelector("#save-model");
+  const modelStatus = document.querySelector("#model-status");
+  let savedGateway = modelForm.dataset.savedGateway;
+  let savedModel = modelForm.dataset.savedModel;
+  let discoveredGateway = "";
+  let busy = false;
+
+  function updateControls() {
+    const hasModels = discoveredGateway !== "" && discoveredGateway === gateway.value.trim();
+    gateway.disabled = busy;
+    loadModels.disabled = busy;
+    models.disabled = busy || !hasModels;
+    saveModel.disabled = busy || !hasModels || !models.value;
+  }
+
+  gateway.addEventListener("input", () => {
+    updateControls();
+    setStatus(modelStatus, gateway.value.trim() === savedGateway && savedModel ? `当前使用 ${savedModel}` : "读取模型列表后保存设置。");
+  });
+  models.addEventListener("change", () => {
+    updateControls();
+    setStatus(modelStatus, models.value === savedModel && gateway.value.trim() === savedGateway ? `当前使用 ${savedModel}` : "请保存所选模型。");
+  });
+
+  loadModels.addEventListener("click", async () => {
+    if (!gateway.reportValidity()) return;
+    const candidate = gateway.value.trim();
+    const previous = models.value;
+    busy = true;
+    updateControls();
+    setStatus(modelStatus, "正在读取模型列表…");
+    try {
+      const available = await callAPI(`/api/model/models?${new URLSearchParams({ gateway: candidate })}`);
+      models.replaceChildren(...available.map((model) => new Option(model.id, model.id)));
+      const retained = candidate === savedGateway && available.find((model) => model.id === (previous || savedModel));
+      const preferred = available.find((model) => /deepseek/i.test(model.id));
+      models.value = (retained || preferred || available[0]).id;
+      discoveredGateway = candidate;
+      setStatus(modelStatus, models.value === savedModel && candidate === savedGateway ? `当前使用 ${savedModel}` : "请选择模型并保存。");
+    } catch (error) {
+      discoveredGateway = "";
+      setStatus(modelStatus, error.message, true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  });
+
+  modelForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const selected = { gateway: gateway.value.trim(), model: models.value };
+    busy = true;
+    updateControls();
+    setStatus(modelStatus, "正在保存模型设置…");
+    try {
+      const saved = await callAPI("/api/model", "POST", selected);
+      savedModel = saved.model;
+      savedGateway = saved.gateway;
+      discoveredGateway = saved.gateway;
+      gateway.value = saved.gateway;
+      setStatus(modelStatus, `已保存，当前使用 ${savedModel}。`);
+    } catch (error) {
+      setStatus(modelStatus, error.message, true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  });
+
+  updateControls();
+}
+
+function setupChat(page) {
+  const questionForm = document.querySelector("#question-form");
+  const question = document.querySelector("#question");
+  const sendChat = document.querySelector("#send-chat");
+  const stopChat = document.querySelector("#stop-chat");
+  const chatStatus = document.querySelector("#chat-status");
+  const answers = document.querySelector("#answers");
+  const operationPanel = document.querySelector("#management-actions");
+  const prepareAction = document.querySelector("#prepare-operation");
+  const operationCommandInput = document.querySelector("#operation-command-input");
+  const confirmation = document.querySelector("#operation-confirmation");
+  const operationDescription = document.querySelector("#operation-description");
+  const operationCommand = document.querySelector("#operation-command");
+  const confirmAction = document.querySelector("#operation-confirm");
+  const cancelAction = document.querySelector("#operation-cancel");
+  let activeChat = null;
+  let operating = false;
+  let pendingOperation = null;
+  let history = [];
+
+  function updateControls() {
+    sendChat.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation) || !question.value.trim();
+    stopChat.hidden = !activeChat;
+    if (prepareAction) prepareAction.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation);
+    if (confirmation) confirmation.hidden = !pendingOperation;
+  }
+
+  async function previewOperation(command) {
+    if (!operationPanel || activeChat || operating || pendingOperation) return;
+    if (!command) {
+      setStatus(chatStatus, "请输入要执行的远程命令。", true);
+      return;
+    }
+    operating = true;
+    updateControls();
+    try {
+      setStatus(chatStatus, "正在准备操作预览…");
+      const operation = await callAPI("/api/servers/operation/prepare", "POST", { server_id: page.dataset.serverId, command });
+      const description = `${operation.server_name} (${operation.user}@${operation.address}:${operation.port}) · 使用 SSH 登录账户权限`;
+      pendingOperation = { id: operation.operation_id, description, command: operation.command };
+      operationDescription.textContent = description;
+      operationCommand.textContent = `远端命令：${operation.command}`;
+      setStatus(chatStatus, "");
+    } catch (error) {
+      setStatus(chatStatus, error.message, true);
+    } finally {
+      operating = false;
+      updateControls();
+      if (pendingOperation) confirmAction.focus();
+    }
+  }
+
+  confirmAction?.addEventListener("click", async () => {
+    if (!pendingOperation || operating) return;
+    const { id, description, command } = pendingOperation;
+    pendingOperation = null;
+    operating = true;
+    updateControls();
+    const entry = document.createElement("article");
+    const heading = document.createElement("p");
+    const output = document.createElement("pre");
+    heading.className = "message-text chat-reply";
+    heading.textContent = `${description}\n${command}`;
+    output.className = "operation-output";
+    output.setAttribute("aria-label", "远端命令输出");
+    entry.append(heading, output);
+    answers.append(entry);
+    answers.scrollTop = answers.scrollHeight;
+    const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+    function appendOutput(kind, text) {
+      if (!text) return;
+      const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
+      const chunk = document.createElement("span");
+      chunk.className = `operation-${kind}`;
+      chunk.textContent = text;
+      output.append(chunk);
+      if (atBottom) answers.scrollTop = answers.scrollHeight;
+    }
+    try {
+      setStatus(chatStatus, "正在执行已确认的操作…");
+      await readEventStream("/api/servers/operation/execute", { operation_id: id }, undefined, ({ type, data, text }) => {
+        if (type === "stdout" || type === "stderr") {
+          const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+          appendOutput(type, decoders[type].decode(bytes, { stream: true }));
+        } else if (type === "status") {
+          setStatus(chatStatus, text);
+        } else if (type === "notice") {
+          appendOutput(type, `\n${text}\n`);
+        }
+      });
+      setStatus(chatStatus, "命令执行成功。");
+    } catch (error) {
+      setStatus(chatStatus, error.message, true);
+    } finally {
+      for (const [kind, decoder] of Object.entries(decoders)) appendOutput(kind, decoder.decode());
+      operating = false;
+      updateControls();
+      question.focus();
+    }
+  });
+
+  cancelAction?.addEventListener("click", () => {
+    pendingOperation = null;
+    setStatus(chatStatus, "已取消操作。");
+    updateControls();
+    question.focus();
+  });
+
+  function prepareSelectedOperation() {
+    return previewOperation(operationCommandInput.value.trim());
+  }
+  prepareAction?.addEventListener("click", prepareSelectedOperation);
+  operationPanel?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || !event.target.matches("input")) return;
+    event.preventDefault();
+    if (!prepareAction.disabled) prepareSelectedOperation();
+  });
+
+  question.addEventListener("input", updateControls);
+  question.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!sendChat.disabled) questionForm.requestSubmit();
+  });
+  stopChat.addEventListener("click", () => activeChat?.abort());
+
+  questionForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (sendChat.disabled) return;
+    const text = question.value.trim();
+    const requestedCommand = text.match(/^\/(?:exec|run)\s+(.+)$/s);
+    if (requestedCommand) {
+      if (!operationPanel) {
+        setStatus(chatStatus, "这台服务器是只读操作。可在服务器列表切换为执行操作。", true);
+        return;
+      }
+      await previewOperation(requestedCommand[1].trim());
+      if (pendingOperation && question.value.trim() === text) {
+        question.value = "";
+        updateControls();
+      }
+      return;
+    }
+    if (!text || [...text].length > 4000) {
+      setStatus(chatStatus, "请输入 1–4000 字的分析问题。", true);
+      return;
+    }
+    const payload = { server_id: page.dataset.serverId, question: text, scope: "auto", history };
+    const article = document.createElement("article");
+    const prompt = document.createElement("p");
+    const answer = document.createElement("p");
+    prompt.textContent = text;
+    prompt.className = "message-text chat-user";
+    prompt.setAttribute("aria-label", "你的消息");
+    answer.className = "message-text chat-reply";
+    answer.setAttribute("aria-label", "助手回复");
+    article.append(prompt, answer);
+    answers.append(article);
+    answers.scrollTop = answers.scrollHeight;
+    activeChat = new AbortController();
+    question.value = "";
+    updateControls();
+    setStatus(chatStatus, "等待回复…");
+    try {
+      await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
+        if (type === "delta") {
+          if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
+          const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
+          answer.append(document.createTextNode(text));
+          if (atBottom) answers.scrollTop = answers.scrollHeight;
+        }
+      });
+      history = [...history, { role: "user", content: [...text].slice(0, 1500).join("") },
+        { role: "assistant", content: [...answer.textContent].slice(0, 1500).join("") }].slice(-8);
+      setStatus(chatStatus, "");
+    } catch (error) {
+      if (!answer.textContent) article.remove();
+      if (!activeChat.signal.aborted && !question.value) question.value = text;
+      setStatus(chatStatus, activeChat.signal.aborted ? "已停止生成。" : error.message, !activeChat.signal.aborted);
+    } finally {
+      activeChat = null;
+      updateControls();
+      question.focus();
+    }
+  });
+  updateControls();
+}
+
+const serverForm = document.querySelector("#server-form");
+if (serverForm) setupServers(serverForm);
+const modelForm = document.querySelector("#model-form");
+if (modelForm) setupModelSettings(modelForm);
+const chatPage = document.querySelector("#chat-page");
+if (chatPage) setupChat(chatPage);

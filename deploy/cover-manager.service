@@ -1,0 +1,13 @@
+[Unit]
+Description=Cover aggregate manager
+
+[Service]
+EnvironmentFile=%h/.config/cover/manager.env
+ExecStart=%h/.local/bin/cover-stats -mode manager -token-file ${TOKEN_FILE} -tls-cert ${TLS_CERT} -tls-key ${TLS_KEY} -ingest-listen ${INGEST_LISTEN}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
