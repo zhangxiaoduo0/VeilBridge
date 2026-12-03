@@ -22,6 +22,7 @@ func (err sshLoginError) Error() string { return string(err) }
 
 type sshCredential struct {
 	auth ssh.AuthMethod
+	secret storedCredential
 }
 
 type sshLoginInput struct {
@@ -36,7 +37,7 @@ func (input sshLoginInput) credential(method string) (sshCredential, error) {
 		if input.Password == "" || len(input.Password) > 4096 || input.PrivateKey != "" || input.Passphrase != "" {
 			return sshCredential{}, sshLoginError("请输入 SSH 登录密码")
 		}
-		return sshCredential{auth: ssh.Password(input.Password)}, nil
+		return sshCredential{auth: ssh.Password(input.Password), secret: storedCredential{Password: input.Password}}, nil
 	case "key":
 		if input.PrivateKey == "" || len(input.PrivateKey) > 24<<10 || len(input.Passphrase) > 4096 || input.Password != "" {
 			return sshCredential{}, sshLoginError("请选择有效的 SSH 私钥文件")
@@ -53,7 +54,7 @@ func (input sshLoginInput) credential(method string) (sshCredential, error) {
 		if err != nil {
 			return sshCredential{}, sshLoginError("无法读取此 SSH 私钥，请检查文件格式或私钥口令")
 		}
-		return sshCredential{auth: ssh.PublicKeys(signer)}, nil
+		return sshCredential{auth: ssh.PublicKeys(signer), secret: storedCredential{PrivateKey: input.PrivateKey, Passphrase: input.Passphrase}}, nil
 	default:
 		return sshCredential{}, sshLoginError("请选择密码或私钥登录")
 	}

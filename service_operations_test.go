@@ -13,6 +13,7 @@ import (
 )
 
 func TestManagementOperationRequiresSingleUseConfirmation(t *testing.T) {
+	useEphemeralKey(t)
 	serverID := strings.Repeat("a", 32)
 	store := &configStore{path: filepath.Join(t.TempDir(), "config.json")}
 	if err := store.change(func(settings *localConfig) error {

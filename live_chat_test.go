@@ -12,6 +12,7 @@ import (
 )
 
 func TestLiveChatStreamsFreshProcessSnapshotWithHistory(t *testing.T) {
+	useEphemeralKey(t)
 	const processSnapshot = "PID PPID %CPU %MEM STAT COMMAND\n421   1  1.2  0.4 Ss demo-worker"
 	const previousQuestion = "现在有哪些进程？"
 	const followUp = "哪个排在第一？"

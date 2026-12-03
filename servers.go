@@ -102,10 +102,21 @@ type localConfig struct {
 	Model   modelConfig    `json:"model"`
 }
 
+type storedLocalConfig struct {
+	Servers []storedServerRecord `json:"servers"`
+	Model   modelConfig          `json:"model"`
+}
+
+type storedServerRecord struct {
+	serverRecord
+	Credential *storedCredential `json:"credential,omitempty"`
+}
+
 type configStore struct {
 	mu          sync.Mutex
 	path        string
 	credentials map[string]sshCredential
+	sealer      configSealer
 	revision    uint64
 }
 
@@ -125,11 +136,11 @@ func (store *configStore) read() (localConfig, error) {
 		return config, err
 	}
 	defer file.Close()
-	contents, err := readBounded(file, 1<<20)
+	contents, err := readBounded(file, 4<<20)
 	if err != nil {
 		return config, err
 	}
-	if err := decodeJSON(bytes.NewReader(contents), &config, true); err != nil {
+	if err := store.decode(contents, &config); err != nil {
 		return config, err
 	}
 	if config.Servers == nil {
@@ -143,13 +154,86 @@ func (store *configStore) read() (localConfig, error) {
 		if server.AccessMode == "" {
 			server.AccessMode = "read_only"
 		}
-		server.credential = store.credentials[server.ID]
+		if credential, exists := store.credentials[server.ID]; exists {
+			server.credential = credential
+		}
 		server.revision = store.revision
 	}
 	sort.SliceStable(config.Servers, func(left, right int) bool {
 		return strings.ToLower(config.Servers[left].Name) < strings.ToLower(config.Servers[right].Name)
 	})
+	for _, server := range config.Servers {
+		if !server.credential.secret.empty() {
+			if store.credentials == nil {
+				store.credentials = make(map[string]sshCredential)
+			}
+			store.credentials[server.ID] = server.credential
+		}
+	}
 	return config, nil
+}
+
+func (store *configStore) decode(contents []byte, config *localConfig) error {
+	var envelope sealedConfig
+	if json.Unmarshal(contents, &envelope) == nil && envelope.Version != 0 {
+		sealer, err := store.configSealer()
+		if err != nil {
+			return err
+		}
+		plaintext, err := envelope.decrypt(sealer)
+		if err != nil {
+			return errors.New("无法解密本地配置；请确认系统凭据库中的数据密钥未被删除")
+		}
+		contents = plaintext
+	}
+	var stored storedLocalConfig
+	if err := decodeJSON(bytes.NewReader(contents), &stored, true); err != nil {
+		return err
+	}
+	config.Servers = make([]serverRecord, 0, len(stored.Servers))
+	config.Model = stored.Model
+	for _, entry := range stored.Servers {
+		server := entry.serverRecord
+		if entry.Credential != nil && !entry.Credential.empty() {
+			if credential, err := entry.Credential.credential(server.AuthMethod); err == nil {
+				server.credential = credential
+			}
+		}
+		config.Servers = append(config.Servers, server)
+	}
+	return nil
+}
+
+func (store *configStore) configSealer() (configSealer, error) {
+	if store.sealer == nil {
+		sealer, err := dataKeyLoader()
+		if err != nil {
+			return nil, err
+		}
+		store.sealer = sealer
+	}
+	return store.sealer, nil
+}
+
+func (store *configStore) migrate() error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	contents, err := os.ReadFile(store.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var envelope sealedConfig
+	if json.Unmarshal(contents, &envelope) == nil && envelope.Version != 0 {
+		return nil
+	}
+	config, err := store.read()
+	if err != nil {
+		return err
+	}
+	return store.writeSealed(config)
 }
 
 func (store *configStore) change(edit func(*localConfig) error) error {
@@ -162,6 +246,45 @@ func (store *configStore) change(edit func(*localConfig) error) error {
 	if err := edit(&config); err != nil {
 		return err
 	}
+	if err := store.writeSealed(config); err != nil {
+		return err
+	}
+	store.revision++
+	store.credentials = make(map[string]sshCredential)
+	for _, server := range config.Servers {
+		if !server.credential.secret.empty() {
+			store.credentials[server.ID] = server.credential
+		}
+	}
+	return nil
+}
+
+func (store *configStore) writeSealed(config localConfig) error {
+	sealer, err := store.configSealer()
+	if err != nil {
+		return err
+	}
+	stored := storedLocalConfig{Servers: make([]storedServerRecord, 0, len(config.Servers)), Model: config.Model}
+	for _, server := range config.Servers {
+		entry := storedServerRecord{serverRecord: server}
+		if !server.credential.secret.empty() {
+			secret := server.credential.secret
+			entry.Credential = &secret
+		}
+		stored.Servers = append(stored.Servers, entry)
+	}
+	plaintext, err := json.MarshalIndent(stored, "", "  ")
+	if err != nil {
+		return err
+	}
+	envelope, err := sealConfig(sealer, plaintext)
+	if err != nil {
+		return err
+	}
+	contents, err := json.MarshalIndent(envelope, "", "  ")
+	if err != nil {
+		return err
+	}
 	directory := filepath.Dir(store.path)
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
@@ -171,9 +294,7 @@ func (store *configStore) change(edit func(*localConfig) error) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	writeErr := encoder.Encode(config)
+	_, writeErr := file.Write(contents)
 	if writeErr == nil {
 		writeErr = file.Sync()
 	}
@@ -184,17 +305,7 @@ func (store *configStore) change(edit func(*localConfig) error) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := os.Rename(file.Name(), store.path); err != nil {
-		return err
-	}
-	store.revision++
-	store.credentials = make(map[string]sshCredential)
-	for _, server := range config.Servers {
-		if server.credential.auth != nil {
-			store.credentials[server.ID] = server.credential
-		}
-	}
-	return nil
+	return os.Rename(file.Name(), store.path)
 }
 
 func (store *configStore) setCredential(identifier string, input sshLoginInput) error {
@@ -216,6 +327,15 @@ func (store *configStore) setCredential(identifier string, input sshLoginInput) 
 		store.credentials = make(map[string]sshCredential)
 	}
 	store.credentials[identifier] = credential
+	for index := range config.Servers {
+		if config.Servers[index].ID == identifier {
+			config.Servers[index].credential = credential
+		}
+	}
+	if err := store.writeSealed(config); err != nil {
+		delete(store.credentials, identifier)
+		return err
+	}
 	store.revision++
 	return nil
 }

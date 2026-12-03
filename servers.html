@@ -71,7 +71,7 @@
             <label class="radio-option"><input type="radio" name="access_mode" value="operations"> 执行操作</label>
             <p class="technical">执行操作直接使用该 SSH 登录用户运行命令，可安装软件或修改配置；命令执行前需预览并确认。远程权限取决于服务器端的 SSH 账户设置。</p>
           </fieldset>
-          <p class="technical">指纹留空时使用本机 known_hosts。密码和私钥仅保留到 VeilBridge 退出。</p>
+          <p class="technical">指纹留空时使用本机 known_hosts。密码和私钥加密保存在本机配置中，密钥由系统凭据库保管。</p>
           <button type="submit">保存服务器</button>
           <p class="form-status" id="add-status" role="status"></p>
         </form>

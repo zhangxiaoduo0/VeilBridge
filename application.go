@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -114,6 +115,9 @@ func (store *previewStore) expireLocked(now time.Time) {
 }
 
 func localApplicationHandler(auditPath, configPath string) http.Handler {
+	if store := (&configStore{path: configPath}); store.migrate() != nil {
+		log.Print("无法迁移本机配置文件；请确认系统凭据库可用")
+	}
 	return applicationHandler(auditPath, configPath, collectJournal, testSSH)
 }
 

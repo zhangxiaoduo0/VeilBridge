@@ -20,6 +20,7 @@ import (
 )
 
 func TestSSHPasswordAndPrivateKeyLogin(t *testing.T) {
+	useEphemeralKey(t)
 	const password = "synthetic-ssh-password"
 	const passphrase = "synthetic-key-passphrase"
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
@@ -103,6 +104,7 @@ func TestSSHPasswordAndPrivateKeyLogin(t *testing.T) {
 }
 
 func TestConfirmedOperationStreamsBeforeSSHExit(t *testing.T) {
+	useEphemeralKey(t)
 	const password = "synthetic-operation-password"
 	const command = "id -un"
 	const username = "operation-user"
@@ -228,6 +230,7 @@ func TestConfirmedOperationStreamsBeforeSSHExit(t *testing.T) {
 }
 
 func TestConfirmedOperationReportsRemoteFailure(t *testing.T) {
+	useEphemeralKey(t)
 	const password = "synthetic-operation-password"
 	const command = "systemctl restart nginx.service"
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)

@@ -27,6 +27,7 @@ func localAPIRequest(method, path string, payload any) *http.Request {
 }
 
 func TestLocalApplicationPagesAndCrossOriginGuards(t *testing.T) {
+	useEphemeralKey(t)
 	handler := applicationHandler(filepath.Join(t.TempDir(), "audit.log"), filepath.Join(t.TempDir(), "config.json"),
 		func(context.Context, serverRecord) (logSummary, error) { return logSummary{}, nil },
 		func(context.Context, serverRecord) error { return nil })
@@ -54,6 +55,7 @@ func TestLocalApplicationPagesAndCrossOriginGuards(t *testing.T) {
 }
 
 func TestPreviewHidesLogTextAndAcceptsMultibyteQuestions(t *testing.T) {
+	useEphemeralKey(t)
 	root := t.TempDir()
 	store := &configStore{path: filepath.Join(root, "config.json")}
 	server := serverRecord{ID: strings.Repeat("a", 32), Name: "fixture", Address: "host.example", User: "operator", Port: 22}
@@ -87,6 +89,7 @@ func TestPreviewHidesLogTextAndAcceptsMultibyteQuestions(t *testing.T) {
 }
 
 func TestChatConfirmationSendsOnlySyntheticSummaryOnce(t *testing.T) {
+	useEphemeralKey(t)
 	const sensitiveFixture = "SYNTHETIC-PRIVATE-MESSAGE"
 	received := make(chan string, 2)
 	magpieServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -138,10 +141,13 @@ func TestChatConfirmationSendsOnlySyntheticSummaryOnce(t *testing.T) {
 	if err != nil || strings.Contains(string(configContents), password) || strings.Contains(response.Body.String(), password) {
 		t.Fatal("SSH password leaked into persistent settings or response")
 	}
+	if !strings.Contains(string(configContents), `"payload"`) || strings.Contains(string(configContents), "fixture.example") {
+		t.Fatal("persistent settings must be encrypted at rest")
+	}
 	reopened := (&configStore{path: configPath})
 	persisted, err := reopened.load()
-	if err != nil || len(persisted.Servers) != 1 || persisted.Servers[0].credential.auth != nil {
-		t.Fatal("reopening settings must keep server metadata without restoring its credential")
+	if err != nil || len(persisted.Servers) != 1 || persisted.Servers[0].credential.auth == nil {
+		t.Fatal("reopening settings must restore the encrypted credential")
 	}
 	credentialPayload := map[string]string{"password": password}
 	response = send(http.MethodPost, "/api/servers/"+server.ID+"/credentials", credentialPayload)
