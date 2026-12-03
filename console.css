@@ -75,6 +75,7 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .exec-command-label { font-size: .9rem; font-weight: 600; }
 #exec-command { font: .85rem/1.55 ui-monospace, monospace; resize: vertical; min-height: 8rem; background: #f8fbfa; }
 .exec-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.exec-actions button.secondary { flex: none; margin-right: auto; }
 .exec-actions .form-status { margin: 0; font-size: .85rem; }
 .exec-terminal { display: flex; flex-direction: column; flex: 1; min-height: 9rem; border: 1px solid #dae5e1; border-radius: .5rem; overflow: hidden; }
 .exec-terminal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .4rem .6rem; background: #f1f8f6; border-bottom: 1px solid #dae5e1; font-size: .85rem; font-weight: 600; color: #07594e; }

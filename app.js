@@ -299,6 +299,41 @@ function setupModelSettings(modelForm) {
   updateControls();
 }
 
+function joinContinuations(lines) {
+  const merged = [];
+  for (const line of lines) {
+    if (merged.length && /(?:&&|\|\||[|;])\s*$/.test(merged.at(-1))) {
+      merged[merged.length - 1] += " " + line;
+    } else {
+      merged.push(line);
+    }
+  }
+  return merged;
+}
+
+function extractCommandsFrom(text) {
+  function clean(line) {
+    const stripped = line.replace(/^\$\s*/, "").replace(/\\\s*$/, "").trim();
+    if (!stripped || stripped.startsWith("#")) return [];
+    return stripped.split(/\s*、\s*/).flatMap((part) => {
+      const cjk = part.search(/[\u4e00-\u9fff]/);
+      const head = cjk > 0 ? part.slice(0, cjk).trim() : part;
+      return /^[a-zA-Z0-9_\-\/.~]/.test(head) && head.split(/\s+/).length >= 2 ? [head] : [part.trim()];
+    });
+  }
+  const commands = [];
+  const blocks = text.matchAll(/```(?:bash|sh|shell)?\n([\s\S]+?)```/g);
+  for (const block of blocks) {
+    commands.push(...joinContinuations(block[1].split("\n").flatMap(clean).filter(Boolean)));
+  }
+  if (!commands.length) {
+    for (const item of text.matchAll(/^[\s]*[-*]\s+(.+)$/gm)) {
+      commands.push(...clean(item[1]).filter((line) => /^[a-zA-Z0-9_\-\/.~]/.test(line)));
+    }
+  }
+  return commands;
+}
+
 function setupChat(page) {
   const questionForm = document.querySelector("#question-form");
   const question = document.querySelector("#question");
@@ -316,6 +351,7 @@ function setupChat(page) {
   const operationCommand = document.querySelector("#operation-command");
   const confirmAction = document.querySelector("#operation-confirm");
   const cancelAction = document.querySelector("#operation-cancel");
+  const extractCommands = document.querySelector("#extract-commands");
   const canOperate = Boolean(prepareAction && execCommandInput);
   let activeChat = null;
   let operating = false;
@@ -409,6 +445,18 @@ function setupChat(page) {
   function prepareSelectedOperation() {
     return previewOperation(execCommandInput.value);
   }
+  extractCommands?.addEventListener("click", () => {
+    const replies = [...document.querySelectorAll("#answers .chat-reply")];
+    const latest = replies.at(-1)?.textContent ?? "";
+    const commands = extractCommandsFrom(latest);
+    if (!commands.length) {
+      setStatus(execStatus, "最近的 AI 回复中没有识别到命令。", true);
+      return;
+    }
+    execCommandInput.value = commands.join("\n");
+    updateControls();
+    setStatus(execStatus, `已提取 ${commands.length} 条命令，请核对后执行。`);
+  });
   prepareAction?.addEventListener("click", prepareSelectedOperation);
   clearOutput?.addEventListener("click", () => {
     execOutput.textContent = "";

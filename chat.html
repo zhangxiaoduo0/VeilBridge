@@ -41,7 +41,8 @@
         <textarea id="exec-command" rows="8" maxlength="8000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="apt-get update
 apt-get install -y nginx
 systemctl enable --now nginx"></textarea>
-        <div class="exec-actions">
+        <button type="button" class="secondary" id="extract-commands" title="从左侧 AI 对话中提取命令到输入框">从 AI 回复提取命令</button>
+        <div class="exec-actions" style="margin-top: 0.5rem;">
           <p class="form-status" id="exec-status" role="status"></p>
           <button type="button" id="prepare-operation">预览命令</button>
         </div>
