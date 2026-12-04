@@ -364,11 +364,11 @@ function setupChat(page) {
     pendingOperation = null;
     operating = true;
     updateControls();
-      execOutput.textContent = "";
-      if (execProgress) execProgress.textContent = "";
+    execOutput.textContent = "";
+    if (execProgress) execProgress.textContent = "";
     const banner = document.createElement("div");
     banner.className = "exec-banner";
-    banner.textContent = `$ ${command}\n${description}\n\n`;
+    banner.textContent = `${description}\n${command.includes("\n") ? "等待第一步开始…" : `$ ${command}`}\n`;
     execOutput.append(banner);
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
     function appendOutput(kind, text) {

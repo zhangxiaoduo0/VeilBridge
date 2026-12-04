@@ -36,7 +36,7 @@
           <h2 id="exec-title">远程命令执行</h2>
           <span class="badge">执行操作</span>
         </div>
-        <p class="technical">以 {{.Server.User}} 的 SSH 权限运行，支持多行命令（原样发送，不做拼接）。执行前必须预览并确认。</p>
+        <p class="technical">以 {{.Server.User}} 的 SSH 权限依次执行命令；某步返回非零退出码时停止。含 <code>|| true</code> 的命令会将失败转为成功。执行前必须预览并确认。</p>
         <label class="exec-command-label" for="exec-command">远程命令（支持多行，Ctrl+Enter 预览）</label>
         <textarea id="exec-command" rows="8" maxlength="8000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="apt-get update
 apt-get install -y nginx

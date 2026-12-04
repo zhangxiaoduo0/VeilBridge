@@ -591,9 +591,9 @@ func prepareOperationHandler(config *configStore, operations *operationStore) ht
 }
 
 type operationEvent struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	Data []byte `json:"data,omitempty"`
+	Type    string `json:"type"`
+	Text    string `json:"text,omitempty"`
+	Data    []byte `json:"data,omitempty"`
 	Current int    `json:"current,omitempty"` // 当前步骤
 	Total   int    `json:"total,omitempty"`   // 总步骤数
 	Stmt    string `json:"stmt,omitempty"`    // 当前语句
@@ -690,7 +690,12 @@ func executeOperationHandler(config *configStore, operations *operationStore, ex
 				return len(data), nil
 			})
 		}
-		err = execute(ctx, server, operation.operation, stream("stdout"), stream("stderr"), emit)
+		emitStep := func(event operationEvent) error {
+			outputMu.Lock()
+			defer outputMu.Unlock()
+			return emit(event)
+		}
+		err = execute(ctx, server, operation.operation, stream("stdout"), stream("stderr"), emitStep)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return

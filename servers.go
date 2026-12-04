@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -103,41 +105,20 @@ func executeOperation(ctx context.Context, server serverRecord, operation server
 	if err != nil {
 		return fmt.Errorf("解析多行命令失败：%w", err)
 	}
-	total := len(statements)
-	exports := make(map[string]string)
-	for index, stmt := range statements {
-		current := index + 1
-		if err := emitEvent(operationEvent{Type: "exec-step", Current: current, Total: total, Stmt: stmt.Text}); err != nil {
-			return err
+
+	steps := newStepWriter(stdout, statements, emitEvent)
+	err = runSSHCommand(ctx, server, buildStepScript(statements), steps, stderr)
+	if err != nil {
+		if ctx.Err() == nil && steps.current > 0 {
+			_ = emitEvent(operationEvent{Type: "exec-fail", Step: steps.current, Code: extractExitCode(err)})
 		}
-		for key, value := range stmt.Exports {
-			exports[key] = value
-		}
-		prefixed := stmt.Text
-		if len(exports) > 0 {
-			var prefix strings.Builder
-			for key, value := range exports {
-				prefix.WriteString("export ")
-				prefix.WriteString(key)
-				prefix.WriteString("=")
-				prefix.WriteString(shQuote(value))
-				prefix.WriteString("; ")
-			}
-			prefixed = prefix.String() + stmt.Text
-		}
-		cmdErr := runSSHCommand(ctx, server, prefixed, stdout, stderr)
-		if cmdErr != nil {
-			code := extractExitCode(cmdErr)
-			_ = emitEvent(operationEvent{Type: "exec-fail", Step: current, Code: code})
-			return cmdErr
-		}
+		return err
 	}
 	return nil
 }
 
 type shellStatement struct {
-	Text    string
-	Exports map[string]string
+	Text string
 }
 
 func splitShellStatements(src string) ([]shellStatement, error) {
@@ -146,51 +127,109 @@ func splitShellStatements(src string) ([]shellStatement, error) {
 		return nil, err
 	}
 	var result []shellStatement
-	for _, stmt := range file.Stmts {
+	for index, stmt := range file.Stmts {
 		start, end := stmt.Pos().Offset(), stmt.End().Offset()
+		if stmt.Background {
+			return nil, errors.New("逐步执行不支持后台命令（&）")
+		}
+		syntax.Walk(stmt, func(node syntax.Node) bool {
+			if redir, ok := node.(*syntax.Redirect); ok && redir.Hdoc != nil && redir.ClosePos.IsValid() {
+				closeOffset := redir.ClosePos.Offset()
+				lineEnd := strings.IndexByte(src[closeOffset:], '\n')
+				if lineEnd < 0 {
+					end = max(end, uint(len(src)))
+				} else {
+					end = max(end, closeOffset+uint(lineEnd))
+				}
+			}
+			return true
+		})
+		if index+1 < len(file.Stmts) && end > file.Stmts[index+1].Pos().Offset() {
+			return nil, errors.New("请将 heredoc 后的下一条命令写在结束标记之后")
+		}
 		text := strings.TrimSpace(src[start:end])
-		result = append(result, shellStatement{Text: text, Exports: extractExportsFromStmt(stmt)})
+		result = append(result, shellStatement{Text: text})
 	}
 	return result, nil
 }
 
-func extractExportsFromStmt(stmt *syntax.Stmt) map[string]string {
-	exports := make(map[string]string)
-	if stmt.Cmd != nil {
-		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
-			for _, assign := range call.Assigns {
-				extractAssign(assign, exports)
-			}
-		} else if decl, ok := stmt.Cmd.(*syntax.DeclClause); ok {
-			if decl.Variant != nil && decl.Variant.Value == "export" {
-				for _, assign := range decl.Args {
-					extractAssign(assign, exports)
-				}
-			}
-		}
+const stepMarker = '\x1e'
+
+func buildStepScript(statements []shellStatement) string {
+	var script strings.Builder
+	script.WriteString("set -e\n")
+	for index, stmt := range statements {
+		fmt.Fprintf(&script, "printf '\\036%%d\\n' %d\n", index+1)
+		script.WriteString(stmt.Text)
+		script.WriteString("\n")
+		script.WriteString("case $? in 0) ;; *) exit $? ;; esac\n")
 	}
-	return exports
+	return script.String()
 }
 
-func extractAssign(assign *syntax.Assign, exports map[string]string) {
-	if assign.Name != nil && assign.Value != nil {
-		name := assign.Name.Value
-		if value := assign.Value.Lit(); value != "" {
-			exports[name] = value
+type stepWriter struct {
+	output     io.Writer
+	statements []shellStatement
+	emit       func(operationEvent) error
+	pending    []byte
+	current    int
+}
+
+func newStepWriter(output io.Writer, statements []shellStatement, emit func(operationEvent) error) *stepWriter {
+	return &stepWriter{output: output, statements: statements, emit: emit}
+}
+
+func (writer *stepWriter) Write(data []byte) (int, error) {
+	written := len(data)
+	writer.pending = append(writer.pending, data...)
+	for {
+		start := bytes.IndexByte(writer.pending, stepMarker)
+		if start < 0 {
+			if len(writer.pending) > 0 {
+				if _, err := writer.output.Write(writer.pending); err != nil {
+					return 0, err
+				}
+				writer.pending = nil
+			}
+			return written, nil
+		}
+		if start > 0 {
+			if _, err := writer.output.Write(writer.pending[:start]); err != nil {
+				return 0, err
+			}
+			writer.pending = writer.pending[start:]
+		}
+		end := bytes.IndexByte(writer.pending, '\n')
+		if end < 0 {
+			return written, nil
+		}
+		line := writer.pending[:end+1]
+		number, parseErr := strconv.Atoi(strings.TrimSpace(string(line[1 : len(line)-1])))
+		if parseErr != nil || number < 1 || number > len(writer.statements) {
+			if _, err := writer.output.Write(line); err != nil {
+				return 0, err
+			}
+			writer.pending = writer.pending[end+1:]
+			continue
+		}
+		writer.pending = append([]byte(nil), writer.pending[end+1:]...)
+		writer.current = number
+		if err := writer.emit(operationEvent{Type: "exec-step", Current: number, Total: len(writer.statements), Stmt: writer.statements[number-1].Text}); err != nil {
+			return 0, err
 		}
 	}
 }
 
 func extractExitCode(err error) int {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
+	var processErr *exec.ExitError
+	if errors.As(err, &processErr) {
+		return processErr.ExitCode()
+	}
+	var sshErr *ssh.ExitError
+	if errors.As(err, &sshErr) {
+		return sshErr.ExitStatus()
 	}
 	return 1
-}
-
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 type localConfig struct {
