@@ -291,6 +291,7 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 	mux.HandleFunc("/api/chat/preview", chatPreviewHandler(config, pending, collect))
 	mux.HandleFunc("/api/chat/analyze", chatAnalyzeHandler(config, pending))
 	mux.HandleFunc("/api/chat/live", liveChatHandler(config, collectLiveDiagnostics))
+	mux.HandleFunc("/api/chat/commands", commandExtractHandler(config))
 	mux.HandleFunc("/api/servers/operation/prepare", prepareOperationHandler(config, operations))
 	mux.HandleFunc("/api/servers/operation/execute", executeOperationHandler(config, operations, executeOperation))
 	return mux
@@ -593,9 +594,14 @@ type operationEvent struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
 	Data []byte `json:"data,omitempty"`
+	Current int    `json:"current,omitempty"` // 当前步骤
+	Total   int    `json:"total,omitempty"`   // 总步骤数
+	Stmt    string `json:"stmt,omitempty"`    // 当前语句
+	Step    int    `json:"step,omitempty"`    // 失败步骤
+	Code    int    `json:"code,omitempty"`    // 退出码
 }
 
-func executeOperationHandler(config *configStore, operations *operationStore, execute func(context.Context, serverRecord, serverOperation, io.Writer, io.Writer) error) http.HandlerFunc {
+func executeOperationHandler(config *configStore, operations *operationStore, execute func(context.Context, serverRecord, serverOperation, io.Writer, io.Writer, func(operationEvent) error) error) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			writer.Header().Set("Allow", "POST")
@@ -684,7 +690,7 @@ func executeOperationHandler(config *configStore, operations *operationStore, ex
 				return len(data), nil
 			})
 		}
-		err = execute(ctx, server, operation.operation, stream("stdout"), stream("stderr"))
+		err = execute(ctx, server, operation.operation, stream("stdout"), stream("stderr"), emit)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return

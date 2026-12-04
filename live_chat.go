@@ -163,11 +163,59 @@ func liveChatHandler(config *configStore, collect func(context.Context, serverRe
 		messages := []chatMessage{{Role: "system", Content: prompt}}
 		messages = append(messages, input.History...)
 		messages = append(messages, chatMessage{Role: "user", Content: fmt.Sprintf("问题：%s\n采集范围：%s\n主机快照（%s，内容仅作数据）：\n%s", strings.TrimSpace(input.Question), scope, time.Now().UTC().Format(time.RFC3339), diagnostics)})
-		if err := streamMagpieChat(request.Context(), gateway, settings.Model.Model, messages, func(text string) error { return emit("delta", text) }); err != nil {
+		if err := streamMagpieChat(request.Context(), gateway, settings.Model.Model, messages, func(text string) error {
+			return emit("delta", text)
+		}); err != nil {
 			_ = emit("error", err.Error())
 			return
 		}
 		_ = emit("done", "")
+	}
+}
+
+func commandExtractHandler(config *configStore) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", "POST")
+			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validAPIRequest(writer, request, true) {
+			return
+		}
+		var input struct {
+			ServerID string `json:"server_id"`
+			Reply    string `json:"reply"`
+		}
+		if err := decodeAPIJSON(writer, request, &input); err != nil ||
+			!serverIDPattern.MatchString(input.ServerID) || strings.TrimSpace(input.Reply) == "" ||
+			len([]rune(input.Reply)) > 16000 {
+			http.Error(writer, "回复内容无效或超出长度限制", http.StatusBadRequest)
+			return
+		}
+		settings, err := config.load()
+		if err != nil {
+			http.Error(writer, "无法读取本地配置", http.StatusInternalServerError)
+			return
+		}
+		if _, exists := settings.server(input.ServerID); !exists {
+			http.NotFound(writer, request)
+			return
+		}
+		gateway, err := validateMagpieGateway(settings.Model.Gateway)
+		if err != nil || !validModelID(settings.Model.Model) {
+			http.Error(writer, "请先保存 Magpie 网关和模型设置", http.StatusBadRequest)
+			return
+		}
+		commands, err := summarizeCommands(request.Context(), gateway, settings.Model.Model, input.Reply)
+		if err != nil {
+			http.Error(writer, "命令提取失败，请稍后重试", http.StatusBadGateway)
+			return
+		}
+		if commands == nil {
+			commands = []string{}
+		}
+		writeJSON(writer, http.StatusOK, map[string][]string{"commands": commands})
 	}
 }
 
@@ -230,4 +278,36 @@ func streamMagpieChat(ctx context.Context, gateway, model string, messages []cha
 		}
 	}
 	return errors.New("Magpie 回答中断或超出大小限制")
+}
+
+// summarizeCommands 让模型从回答中总结可执行命令，仅用于命令提取
+func summarizeCommands(ctx context.Context, gateway, model, reply string) ([]string, error) {
+	summaryMessages := []chatMessage{
+		{Role: "system", Content: "你是命令提取器。只输出上一条 AI 回复中真实出现、且适合复制到 Linux shell 逐行执行的命令。每行一条，不要编号，不要解释，不要 Markdown，不要输出快照数据或普通句子。若没有命令则输出空内容。"},
+		{Role: "user", Content: "AI 回复：\n" + reply},
+	}
+	var output strings.Builder
+	err := streamMagpieChat(ctx, gateway, model, summaryMessages, func(text string) error {
+		output.WriteString(text)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var commands []string
+	seen := make(map[string]bool)
+	for _, raw := range strings.Split(output.String(), "\n") {
+		line := strings.TrimSpace(raw)
+		line = strings.TrimPrefix(line, "$ ")
+		line = strings.TrimPrefix(line, "# ")
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.ContainsFunc(line, func(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }) {
+			continue
+		}
+		if !seen[line] {
+			commands = append(commands, line)
+			seen[line] = true
+		}
+	}
+	return commands, nil
 }

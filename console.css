@@ -80,6 +80,10 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .exec-terminal { display: flex; flex-direction: column; flex: 1; min-height: 9rem; border: 1px solid #dae5e1; border-radius: .5rem; overflow: hidden; }
 .exec-terminal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .4rem .6rem; background: #f1f8f6; border-bottom: 1px solid #dae5e1; font-size: .85rem; font-weight: 600; color: #07594e; }
 .exec-terminal-head button { padding: .2rem .55rem; font-size: .8rem; }
+.exec-progress-badge { margin-left: .6rem; font-size: .78rem; font-weight: 400; color: #3ba38a; }
+#exec-output .exec-banner { display: block; color: #8fd8c6; margin-bottom: .5rem; }
+#exec-output .operation-exec-step { color: #7dd3c0; }
+#exec-output .operation-exec-fail { color: #ff7a6b; font-weight: 600; }
 #exec-output { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: .7rem .8rem; background: #0f1b19; color: #d5e8e2; font: .82rem/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #exec-output .exec-banner { display: block; color: #8fd8c6; margin-bottom: .5rem; }
 #exec-output .operation-stderr { color: #ff9b8f; }

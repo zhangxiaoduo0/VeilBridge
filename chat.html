@@ -56,7 +56,7 @@ systemctl enable --now nginx"></textarea>
         </div>
         <div class="exec-terminal">
           <div class="exec-terminal-head">
-            <span>执行输出</span>
+            <span>执行输出<span id="exec-progress" class="exec-progress-badge"></span></span>
             <button type="button" class="secondary" id="clear-output">清空</button>
           </div>
           <pre id="exec-output" role="log" aria-live="polite" aria-label="远端命令输出"></pre>

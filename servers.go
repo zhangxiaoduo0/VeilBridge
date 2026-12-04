@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const maxServers = 500
@@ -86,7 +88,7 @@ func (operation serverOperation) command() (string, error) {
 	return command, nil
 }
 
-func executeOperation(ctx context.Context, server serverRecord, operation serverOperation, stdout, stderr io.Writer) error {
+func executeOperation(ctx context.Context, server serverRecord, operation serverOperation, stdout, stderr io.Writer, emitEvent func(operationEvent) error) error {
 	if server.AccessMode != "operations" {
 		return errors.New("此服务器配置为只读权限")
 	}
@@ -94,7 +96,106 @@ func executeOperation(ctx context.Context, server serverRecord, operation server
 	if err != nil {
 		return err
 	}
-	return runSSHCommand(ctx, server, command, stdout, stderr)
+	if !strings.Contains(command, "\n") {
+		return runSSHCommand(ctx, server, command, stdout, stderr)
+	}
+	statements, err := splitShellStatements(command)
+	if err != nil {
+		return fmt.Errorf("解析多行命令失败：%w", err)
+	}
+	total := len(statements)
+	exports := make(map[string]string)
+	for index, stmt := range statements {
+		current := index + 1
+		if err := emitEvent(operationEvent{Type: "exec-step", Current: current, Total: total, Stmt: stmt.Text}); err != nil {
+			return err
+		}
+		for key, value := range stmt.Exports {
+			exports[key] = value
+		}
+		prefixed := stmt.Text
+		if len(exports) > 0 {
+			var prefix strings.Builder
+			for key, value := range exports {
+				prefix.WriteString("export ")
+				prefix.WriteString(key)
+				prefix.WriteString("=")
+				prefix.WriteString(shQuote(value))
+				prefix.WriteString("; ")
+			}
+			prefixed = prefix.String() + stmt.Text
+		}
+		cmdErr := runSSHCommand(ctx, server, prefixed, stdout, stderr)
+		if cmdErr != nil {
+			code := extractExitCode(cmdErr)
+			_ = emitEvent(operationEvent{Type: "exec-fail", Step: current, Code: code})
+			return cmdErr
+		}
+	}
+	return nil
+}
+
+type shellStatement struct {
+	Text    string
+	Exports map[string]string
+}
+
+func splitShellStatements(src string) ([]shellStatement, error) {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		return nil, err
+	}
+	var result []shellStatement
+	for _, stmt := range file.Stmts {
+		start, end := stmt.Pos().Offset(), stmt.End().Offset()
+		text := strings.TrimSpace(src[start:end])
+		result = append(result, shellStatement{Text: text, Exports: extractExportsFromStmt(stmt)})
+	}
+	return result, nil
+}
+
+func extractExportsFromStmt(stmt *syntax.Stmt) map[string]string {
+	exports := make(map[string]string)
+	for _, assign := range stmt.Assigns {
+		if assign.Name != nil && assign.Value != nil {
+			name := assign.Name.Value
+			if word, ok := assign.Value.(*syntax.Word); ok && len(word.Parts) > 0 {
+				if lit, ok := word.Parts[0].(*syntax.Lit); ok {
+					exports[name] = lit.Value
+				}
+			}
+		}
+	}
+	if stmt.Cmd != nil {
+		syntax.Walk(stmt.Cmd, func(node syntax.Node) bool {
+			if call, ok := node.(*syntax.CallExpr); ok {
+				for _, assign := range call.Assigns {
+					if assign.Name != nil && assign.Value != nil {
+						name := assign.Name.Value
+						if word, ok := assign.Value.(*syntax.Word); ok && len(word.Parts) > 0 {
+							if lit, ok := word.Parts[0].(*syntax.Lit); ok {
+								exports[name] = lit.Value
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	return exports
+}
+
+func extractExitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return 1
+}
+
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 type localConfig struct {

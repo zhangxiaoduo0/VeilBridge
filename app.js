@@ -299,41 +299,6 @@ function setupModelSettings(modelForm) {
   updateControls();
 }
 
-function joinContinuations(lines) {
-  const merged = [];
-  for (const line of lines) {
-    if (merged.length && /(?:&&|\|\||[|;])\s*$/.test(merged.at(-1))) {
-      merged[merged.length - 1] += " " + line;
-    } else {
-      merged.push(line);
-    }
-  }
-  return merged;
-}
-
-function extractCommandsFrom(text) {
-  function clean(line) {
-    const stripped = line.replace(/^\$\s*/, "").replace(/\\\s*$/, "").trim();
-    if (!stripped || stripped.startsWith("#")) return [];
-    return stripped.split(/\s*、\s*/).flatMap((part) => {
-      const cjk = part.search(/[\u4e00-\u9fff]/);
-      const head = cjk > 0 ? part.slice(0, cjk).trim() : part;
-      return /^[a-zA-Z0-9_\-\/.~]/.test(head) && head.split(/\s+/).length >= 2 ? [head] : [part.trim()];
-    });
-  }
-  const commands = [];
-  const blocks = text.matchAll(/```(?:bash|sh|shell)?\n([\s\S]+?)```/g);
-  for (const block of blocks) {
-    commands.push(...joinContinuations(block[1].split("\n").flatMap(clean).filter(Boolean)));
-  }
-  if (!commands.length) {
-    for (const item of text.matchAll(/^[\s]*[-*]\s+(.+)$/gm)) {
-      commands.push(...clean(item[1]).filter((line) => /^[a-zA-Z0-9_\-\/.~]/.test(line)));
-    }
-  }
-  return commands;
-}
-
 function setupChat(page) {
   const questionForm = document.querySelector("#question-form");
   const question = document.querySelector("#question");
@@ -346,6 +311,7 @@ function setupChat(page) {
   const execStatus = document.querySelector("#exec-status");
   const execOutput = document.querySelector("#exec-output");
   const clearOutput = document.querySelector("#clear-output");
+  const execProgress = document.querySelector("#exec-progress");
   const confirmation = document.querySelector("#operation-confirmation");
   const operationDescription = document.querySelector("#operation-description");
   const operationCommand = document.querySelector("#operation-command");
@@ -357,6 +323,7 @@ function setupChat(page) {
   let operating = false;
   let pendingOperation = null;
   let history = [];
+  let extractingCommands = false;
 
   function updateControls() {
     sendChat.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation) || !question.value.trim();
@@ -397,7 +364,8 @@ function setupChat(page) {
     pendingOperation = null;
     operating = true;
     updateControls();
-    execOutput.textContent = "";
+      execOutput.textContent = "";
+      if (execProgress) execProgress.textContent = "";
     const banner = document.createElement("div");
     banner.className = "exec-banner";
     banner.textContent = `$ ${command}\n${description}\n\n`;
@@ -420,6 +388,16 @@ function setupChat(page) {
           appendOutput(type, decoders[type].decode(bytes, { stream: true }));
         } else if (type === "status") {
           setStatus(execStatus, text);
+        } else if (type === "exec-step") {
+          const current = event.current || 0;
+          const total = event.total || 0;
+          if (execProgress) execProgress.textContent = `▶ 第 ${current}/${total} 步`;
+          appendOutput("exec-step", `\n──── 第 ${current}/${total} 步 ────\n${event.stmt || ""}\n`);
+          setStatus(execStatus, `正在执行第 ${current}/${total} 步…`);
+        } else if (type === "exec-fail") {
+          if (execProgress) execProgress.textContent = `✗ 第 ${event.step} 步失败`;
+          appendOutput("exec-fail", `\n✗ 第 ${event.step} 步失败（退出码 ${event.code ?? "未知"}），已停止后续命令。\n`);
+          setStatus(execStatus, `第 ${event.step} 步执行失败。`, true);
         } else if (type === "notice") {
           appendOutput(type, `\n${text}\n`);
         }
@@ -445,17 +423,34 @@ function setupChat(page) {
   function prepareSelectedOperation() {
     return previewOperation(execCommandInput.value);
   }
-  extractCommands?.addEventListener("click", () => {
-    const replies = [...document.querySelectorAll("#answers .chat-reply")];
-    const latest = replies.at(-1)?.textContent ?? "";
-    const commands = extractCommandsFrom(latest);
-    if (!commands.length) {
-      setStatus(execStatus, "最近的 AI 回复中没有识别到命令。", true);
+  extractCommands?.addEventListener("click", async () => {
+    if (extractingCommands) return;
+    const replies = answers.querySelectorAll(".chat-reply");
+    const reply = replies.length ? replies[replies.length - 1].textContent.trim() : "";
+    if (!reply) {
+      setStatus(execStatus, "还没有 AI 回复可供提取。", true);
       return;
     }
-    execCommandInput.value = commands.join("\n");
-    updateControls();
-    setStatus(execStatus, `已提取 ${commands.length} 条命令，请核对后执行。`);
+    extractingCommands = true;
+    extractCommands.disabled = true;
+    extractCommands.textContent = "正在提取…";
+    setStatus(execStatus, "正在让模型整理回复中的可执行命令…");
+    try {
+      const result = await callAPI("/api/chat/commands", "POST", { server_id: page.dataset.serverId, reply });
+      if (!result.commands.length) {
+        setStatus(execStatus, "最近的 AI 回复中没有可执行命令。", true);
+        return;
+      }
+      execCommandInput.value = result.commands.join("\n");
+      updateControls();
+      setStatus(execStatus, `已提取 ${result.commands.length} 条命令，请核对后执行。`);
+    } catch (error) {
+      setStatus(execStatus, error.message, true);
+    } finally {
+      extractingCommands = false;
+      extractCommands.disabled = false;
+      extractCommands.textContent = "从 AI 回复提取命令";
+    }
   });
   prepareAction?.addEventListener("click", prepareSelectedOperation);
   clearOutput?.addEventListener("click", () => {
@@ -513,7 +508,7 @@ function setupChat(page) {
     updateControls();
     setStatus(chatStatus, "等待回复…");
     try {
-      await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
+await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "delta") {
           if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
           const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
