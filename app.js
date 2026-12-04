@@ -82,6 +82,7 @@ function setupServers(form) {
   const filter = document.querySelector("#server-filter");
   const accessFilter = document.querySelector("#access-filter");
   const noMatches = document.querySelector("#server-no-matches");
+  const count = document.querySelector("#server-count");
   const status = document.querySelector("#server-status");
   function applyFilters() {
     const query = filter.value.trim().toLowerCase();
@@ -92,9 +93,11 @@ function setupServers(form) {
       if (!row.hidden) visible++;
     }
     noMatches.hidden = visible > 0;
+    count.textContent = visible === list.children.length ? `${visible} 台服务器` : `${visible} / ${list.children.length} 台服务器`;
   }
   filter.addEventListener("input", applyFilters);
   accessFilter.addEventListener("change", applyFilters);
+  applyFilters();
   list.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-action]");
     if (!button) return;
@@ -229,6 +232,7 @@ function setupModelSettings(modelForm) {
   const loadModels = document.querySelector("#load-models");
   const saveModel = document.querySelector("#save-model");
   const modelStatus = document.querySelector("#model-status");
+  const modelIndicator = document.querySelector("#model-indicator");
   let savedGateway = modelForm.dataset.savedGateway;
   let savedModel = modelForm.dataset.savedModel;
   let discoveredGateway = "";
@@ -287,6 +291,7 @@ function setupModelSettings(modelForm) {
       savedGateway = saved.gateway;
       discoveredGateway = saved.gateway;
       gateway.value = saved.gateway;
+      modelIndicator.textContent = "已配置";
       setStatus(modelStatus, `已保存，当前使用 ${savedModel}。`);
     } catch (error) {
       setStatus(modelStatus, error.message, true);
@@ -323,18 +328,22 @@ function setupChat(page) {
   let operating = false;
   let pendingOperation = null;
   let history = [];
+  let lastCompletedReply = "";
   let extractingCommands = false;
 
   function updateControls() {
     sendChat.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation) || !question.value.trim();
     stopChat.hidden = !activeChat;
-    if (prepareAction) prepareAction.disabled = operating || Boolean(pendingOperation) || !execCommandInput.value.trim();
-    if (execCommandInput) execCommandInput.disabled = operating || Boolean(pendingOperation);
+    if (canOperate) {
+      prepareAction.disabled = operating || Boolean(pendingOperation) || extractingCommands || !execCommandInput.value.trim();
+      execCommandInput.disabled = operating || Boolean(pendingOperation) || extractingCommands;
+      extractCommands.disabled = operating || Boolean(pendingOperation) || Boolean(activeChat) || extractingCommands || !lastCompletedReply;
+    }
     if (confirmation) confirmation.hidden = !pendingOperation;
   }
 
   async function previewOperation(command) {
-    if (!canOperate || operating || pendingOperation) return;
+    if (!canOperate || operating || pendingOperation || extractingCommands) return;
     if (!command) {
       setStatus(execStatus, "请输入要执行的远程命令。", true);
       return;
@@ -423,15 +432,10 @@ function setupChat(page) {
     return previewOperation(execCommandInput.value);
   }
   extractCommands?.addEventListener("click", async () => {
-    if (extractingCommands) return;
-    const replies = answers.querySelectorAll(".chat-reply");
-    const reply = replies.length ? replies[replies.length - 1].textContent.trim() : "";
-    if (!reply) {
-      setStatus(execStatus, "还没有 AI 回复可供提取。", true);
-      return;
-    }
+    if (extractCommands.disabled) return;
+    const reply = lastCompletedReply;
     extractingCommands = true;
-    extractCommands.disabled = true;
+    updateControls();
     extractCommands.textContent = "正在提取…";
     setStatus(execStatus, "正在让模型整理回复中的可执行命令…");
     try {
@@ -447,8 +451,8 @@ function setupChat(page) {
       setStatus(execStatus, error.message, true);
     } finally {
       extractingCommands = false;
-      extractCommands.disabled = false;
       extractCommands.textContent = "从 AI 回复提取命令";
+      updateControls();
     }
   });
   prepareAction?.addEventListener("click", prepareSelectedOperation);
@@ -480,6 +484,10 @@ function setupChat(page) {
         setStatus(chatStatus, "这台服务器是只读操作。可在服务器列表切换为执行操作。", true);
         return;
       }
+      if (extractingCommands) {
+        setStatus(chatStatus, "请等待命令提取完成后再预览。", true);
+        return;
+      }
       execCommandInput.value = requestedCommand[1].trim();
       question.value = "";
       updateControls();
@@ -507,7 +515,7 @@ function setupChat(page) {
     updateControls();
     setStatus(chatStatus, "等待回复…");
     try {
-await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
+      await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "delta") {
           if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
           const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
@@ -515,6 +523,7 @@ await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, tex
           if (atBottom) answers.scrollTop = answers.scrollHeight;
         }
       });
+      lastCompletedReply = answer.textContent.trim();
       history = [...history, { role: "user", content: [...text].slice(0, 1500).join("") },
         { role: "assistant", content: [...answer.textContent].slice(0, 1500).join("") }].slice(-8);
       setStatus(chatStatus, "");

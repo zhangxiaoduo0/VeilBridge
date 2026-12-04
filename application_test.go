@@ -192,9 +192,14 @@ func TestChatConfirmationSendsOnlySyntheticSummaryOnce(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("operations chat page failed: %d", response.Code)
 	}
-	for _, expected := range []string{`id="prepare-operation"`, `id="exec-command"`, `id="exec-output"`, `id="operation-confirmation"`, `执行操作`} {
+	for _, expected := range []string{`id="prepare-operation"`, `id="exec-command"`, `id="exec-output"`, `id="operation-confirmation"`, `id="extract-commands"`, `执行操作`} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("operations chat page missing %s", expected)
+		}
+	}
+	for _, sharedChatID := range []string{`id="question-form"`, `id="answers"`, `id="chat-status"`} {
+		if strings.Count(response.Body.String(), sharedChatID) != 1 {
+			t.Errorf("operations chat must render one element matching %s", sharedChatID)
 		}
 	}
 	if response := send(http.MethodGet, "/", nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `id="model-form"`) || !strings.Contains(response.Body.String(), model.Model) {

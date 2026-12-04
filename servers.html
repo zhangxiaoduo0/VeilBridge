@@ -9,29 +9,34 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <main>
+  <main id="servers-page">
     <header>
-      <h1>VeilBridge</h1>
+      <div>
+        <h1>VeilBridge</h1>
+        <p class="page-subtitle">Linux 服务器管理与 AI 问答</p>
+      </div>
       <nav aria-label="控制台"><a href="/status">Cover 审计统计</a></nav>
     </header>
     <div class="workspace">
       <section class="panel" aria-labelledby="servers-title">
         <div class="section-head">
-          <h2 id="servers-title">Linux 服务器</h2>
-          <div class="actions">
-            <label>搜索 <input id="server-filter" type="search" placeholder="名称或主机"></label>
+          <h2 id="servers-title">服务器列表</h2>
+          {{if .Servers}}<p id="server-count" role="status">{{len .Servers}} 台服务器</p>{{end}}
+        </div>
+        {{if .Servers}}
+          <div class="server-filters">
+            <label>搜索服务器<input id="server-filter" type="search" placeholder="名称或主机" aria-controls="server-list" autocomplete="off"></label>
             <label>权限<select id="access-filter"><option value="">全部</option><option value="read_only">只读</option><option value="operations">操作</option></select></label>
           </div>
-        </div>
-        <p>选择服务器，对当前进程、资源和近期告警提问。</p>
+        {{end}}
         <p id="server-status" role="status"></p>
         {{if .Servers}}
         <ul class="server-list" id="server-list">
           {{range .Servers}}
           <li data-server-id="{{.ID}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
             <div class="server-details">
-              <a class="server-name" href="/chat?server={{.ID}}">{{.Name}}</a>
-              <span class="technical">{{.User}} @ {{.Address}} · 端口 {{.Port}} · {{if eq .AccessMode "operations"}}执行操作{{else}}只读操作{{end}} · {{if eq .AuthMethod "password"}}密码登录{{else if eq .AuthMethod "key"}}私钥登录{{else}}本机 OpenSSH{{end}}</span>
+              <div class="server-title"><a class="server-name" href="/chat?server={{.ID}}">{{.Name}}</a><span class="badge{{if eq .AccessMode "operations"}} badge-operation{{end}}">{{if eq .AccessMode "operations"}}执行操作{{else}}只读操作{{end}}</span></div>
+              <span class="technical">{{.User}} @ {{.Address}} · 端口 {{.Port}} · {{if eq .AuthMethod "password"}}密码登录{{else if eq .AuthMethod "key"}}私钥登录{{else}}本机 OpenSSH{{end}}</span>
             </div>
             <div class="actions">
               <button type="button" class="secondary" data-action="test">测试 SSH</button>
@@ -42,11 +47,26 @@
           </li>
           {{end}}
         </ul>
-        <p id="server-no-matches" hidden>没有匹配的服务器。</p>
+        <p class="empty-hint" id="server-no-matches" hidden>没有匹配的服务器。请调整搜索词或权限筛选。</p>
         {{else}}
-        <p>尚未添加服务器。</p>
+        <p class="empty-hint">尚未添加服务器。<a href="#add-title">添加一台服务器</a>后即可开始问答。</p>
         {{end}}
       </section>
+      <aside class="settings-stack" aria-label="连接设置">
+        <details class="panel model-settings">
+          <summary>Magpie 网关与模型 <span class="technical" id="model-indicator">{{if .Model}}已配置{{else}}未配置{{end}}</span></summary>
+          <form id="model-form" class="field-grid" method="post" data-saved-gateway="{{.Gateway}}" data-saved-model="{{.Model}}">
+            <label>本机 OpenAI 兼容地址<input id="gateway" type="url" value="{{.Gateway}}" required spellcheck="false"></label>
+            <button class="secondary" type="button" id="load-models">读取模型列表</button>
+            <label>模型
+              <select id="models" required disabled>
+                {{if .Model}}<option value="{{.Model}}">{{.Model}}</option>{{else}}<option value="">请先读取模型列表</option>{{end}}
+              </select>
+            </label>
+            <button type="submit" id="save-model" disabled>保存模型设置</button>
+            <p class="form-status" id="model-status" role="status">{{if .Model}}当前使用 {{.Model}}{{else}}尚未保存模型。{{end}}</p>
+          </form>
+        </details>
       <section class="panel" aria-labelledby="add-title">
         <h2 id="add-title">添加服务器</h2>
         <form id="server-form" class="field-grid" method="post">
@@ -76,21 +96,8 @@
           <p class="form-status" id="add-status" role="status"></p>
         </form>
       </section>
+      </aside>
     </div>
-    <details class="panel model-settings">
-      <summary>Magpie 网关与模型</summary>
-      <form id="model-form" class="field-grid" method="post" data-saved-gateway="{{.Gateway}}" data-saved-model="{{.Model}}">
-        <label>本机 OpenAI 兼容地址<input id="gateway" type="url" value="{{.Gateway}}" required spellcheck="false"></label>
-        <button class="secondary" type="button" id="load-models">读取模型列表</button>
-        <label>模型
-          <select id="models" required disabled>
-            {{if .Model}}<option value="{{.Model}}">{{.Model}}</option>{{else}}<option value="">请先读取模型列表</option>{{end}}
-          </select>
-        </label>
-        <button type="submit" id="save-model" disabled>保存模型设置</button>
-        <p class="form-status" id="model-status" role="status">{{if .Model}}当前使用 {{.Model}}{{else}}尚未保存模型。{{end}}</p>
-      </form>
-    </details>
     <dialog id="credentials-dialog" aria-labelledby="credentials-title">
       <form id="credentials-form" method="dialog" class="field-grid">
         <h2 id="credentials-title">填写 SSH 凭据</h2>

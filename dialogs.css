@@ -2,5 +2,5 @@ dialog { box-sizing: border-box; border: 1px solid #a9beb8; border-radius: .65re
 dialog::backdrop { background: rgb(15 35 31 / 45%); }
 fieldset { min-width: 0; border: 1px solid #dae5e1; border-radius: .45rem; padding: .75rem; }
 legend { font-weight: 650; }
-.radio-option { display: flex; grid-template-columns: auto 1fr; align-items: center; gap: .45rem; }
+.radio-option { display: flex; align-items: center; gap: .45rem; }
 .radio-option input { width: auto; }
