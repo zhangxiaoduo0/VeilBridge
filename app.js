@@ -382,22 +382,21 @@ function setupChat(page) {
     }
     try {
       setStatus(execStatus, "正在执行已确认的操作…");
-      await readEventStream("/api/servers/operation/execute", { operation_id: id }, undefined, ({ type, data, text }) => {
+      await readEventStream("/api/servers/operation/execute", { operation_id: id }, undefined, (event) => {
+        const { type, data, text, current, total, stmt, step, code } = event;
         if (type === "stdout" || type === "stderr") {
           const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
           appendOutput(type, decoders[type].decode(bytes, { stream: true }));
         } else if (type === "status") {
           setStatus(execStatus, text);
         } else if (type === "exec-step") {
-          const current = event.current || 0;
-          const total = event.total || 0;
           if (execProgress) execProgress.textContent = `▶ 第 ${current}/${total} 步`;
-          appendOutput("exec-step", `\n──── 第 ${current}/${total} 步 ────\n${event.stmt || ""}\n`);
+          appendOutput("exec-step", `\n──── 第 ${current}/${total} 步 ────\n${stmt || ""}\n`);
           setStatus(execStatus, `正在执行第 ${current}/${total} 步…`);
         } else if (type === "exec-fail") {
-          if (execProgress) execProgress.textContent = `✗ 第 ${event.step} 步失败`;
-          appendOutput("exec-fail", `\n✗ 第 ${event.step} 步失败（退出码 ${event.code ?? "未知"}），已停止后续命令。\n`);
-          setStatus(execStatus, `第 ${event.step} 步执行失败。`, true);
+          if (execProgress) execProgress.textContent = `✗ 第 ${step} 步失败`;
+          appendOutput("exec-fail", `\n✗ 第 ${step} 步失败（退出码 ${code ?? "未知"}），已停止后续命令。\n`);
+          setStatus(execStatus, `第 ${step} 步执行失败。`, true);
         } else if (type === "notice") {
           appendOutput(type, `\n${text}\n`);
         }

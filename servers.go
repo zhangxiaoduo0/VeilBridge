@@ -156,34 +156,29 @@ func splitShellStatements(src string) ([]shellStatement, error) {
 
 func extractExportsFromStmt(stmt *syntax.Stmt) map[string]string {
 	exports := make(map[string]string)
-	for _, assign := range stmt.Assigns {
-		if assign.Name != nil && assign.Value != nil {
-			name := assign.Name.Value
-			if word, ok := assign.Value.(*syntax.Word); ok && len(word.Parts) > 0 {
-				if lit, ok := word.Parts[0].(*syntax.Lit); ok {
-					exports[name] = lit.Value
+	if stmt.Cmd != nil {
+		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
+			for _, assign := range call.Assigns {
+				extractAssign(assign, exports)
+			}
+		} else if decl, ok := stmt.Cmd.(*syntax.DeclClause); ok {
+			if decl.Variant != nil && decl.Variant.Value == "export" {
+				for _, assign := range decl.Args {
+					extractAssign(assign, exports)
 				}
 			}
 		}
 	}
-	if stmt.Cmd != nil {
-		syntax.Walk(stmt.Cmd, func(node syntax.Node) bool {
-			if call, ok := node.(*syntax.CallExpr); ok {
-				for _, assign := range call.Assigns {
-					if assign.Name != nil && assign.Value != nil {
-						name := assign.Name.Value
-						if word, ok := assign.Value.(*syntax.Word); ok && len(word.Parts) > 0 {
-							if lit, ok := word.Parts[0].(*syntax.Lit); ok {
-								exports[name] = lit.Value
-							}
-						}
-					}
-				}
-			}
-			return true
-		})
-	}
 	return exports
+}
+
+func extractAssign(assign *syntax.Assign, exports map[string]string) {
+	if assign.Name != nil && assign.Value != nil {
+		name := assign.Name.Value
+		if value := assign.Value.Lit(); value != "" {
+			exports[name] = value
+		}
+	}
 }
 
 func extractExitCode(err error) int {

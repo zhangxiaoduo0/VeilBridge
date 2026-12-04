@@ -26,7 +26,7 @@ func TestManagementOperationRequiresSingleUseConfirmation(t *testing.T) {
 	prepared := prepareOperationHandler(store, operations)
 	changes := serverActionHandler(store, nil)
 	var executions int
-	confirmed := executeOperationHandler(store, operations, func(_ context.Context, server serverRecord, operation serverOperation, stdout, _ io.Writer) error {
+	confirmed := executeOperationHandler(store, operations, func(_ context.Context, server serverRecord, operation serverOperation, stdout, _ io.Writer, _ func(operationEvent) error) error {
 		executions++
 		if server.ID != serverID || operation.Command != "systemctl restart nginx.service" {
 			t.Fatal("execution did not match the confirmation")

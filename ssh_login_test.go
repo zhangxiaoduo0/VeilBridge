@@ -258,7 +258,7 @@ func TestConfirmedOperationReportsRemoteFailure(t *testing.T) {
 	var stderr strings.Builder
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	err = executeOperation(ctx, server, serverOperation{Command: command}, io.Discard, &stderr)
+	err = executeOperation(ctx, server, serverOperation{Command: command}, io.Discard, &stderr, func(operationEvent) error { return nil })
 	var exitErr *ssh.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 1 || stderr.String() != "permission denied\n" {
 		t.Fatalf("expected remote permission failure, received %v", err)
