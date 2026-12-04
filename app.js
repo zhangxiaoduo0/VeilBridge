@@ -18,6 +18,11 @@ function setStatus(element, text, failed = false) {
   element.classList.toggle("error", failed);
 }
 
+async function confirmHostFingerprint(address, port) {
+  const result = await callAPI("/api/servers/host-fingerprint", "POST", { address, port });
+  return window.confirm(`服务器 ${address}:${port} 提供的 SSH 主机指纹：\n\n${result.host_fingerprint}\n\n请通过可信渠道核对该指纹。确认匹配并保存吗？`) ? result.host_fingerprint : "";
+}
+
 function setupServers(form) {
   const addStatus = document.querySelector("#add-status");
   const addButton = form.querySelector("button");
@@ -58,6 +63,15 @@ function setupServers(form) {
     addButton.disabled = true;
     setStatus(addStatus, "正在保存…");
     try {
+      if (!server.host_fingerprint.trim()) {
+        setStatus(addStatus, "正在获取 SSH 主机指纹…");
+        server.host_fingerprint = await confirmHostFingerprint(server.address, server.port);
+        if (!server.host_fingerprint) {
+          setStatus(addStatus, "已取消，服务器尚未保存。");
+          addButton.disabled = false;
+          return;
+        }
+      }
       if (server.auth_method === "key") {
         if (!keyFile) throw new Error("请选择 SSH 私钥文件。");
         if (keyFile.size > 24 * 1024) throw new Error("私钥文件不能超过 24 KiB。");
@@ -129,7 +143,20 @@ function setupServers(form) {
         const tip = document.querySelector("#credentials-status");
         const submit = credentialForm.querySelector('button[type="submit"]');
         const cancel = document.querySelector("#credentials-cancel");
+        const fetchFingerprint = document.querySelector("#fetch-fingerprint");
         credentialForm.reset();
+        fetchFingerprint.hidden = !updateFingerprint;
+        fetchFingerprint.onclick = async () => {
+          fetchFingerprint.disabled = true;
+          try {
+            const fingerprint = await confirmHostFingerprint(row.dataset.address, Number(row.dataset.port));
+            if (fingerprint) credentialForm.elements.host_fingerprint.value = fingerprint;
+          } catch (error) {
+            setStatus(tip, error.message, true);
+          } finally {
+            fetchFingerprint.disabled = false;
+          }
+        };
         title.textContent = updateFingerprint ? "设置 SSH 主机指纹" : "填写 SSH 凭据";
         submit.textContent = updateFingerprint ? "保存指纹" : "保存凭据";
         setStatus(tip, updateFingerprint ? "请粘贴在可信服务器控制台核对过的 SHA256 指纹。" : "");

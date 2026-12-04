@@ -20,8 +20,10 @@ type sshLoginError string
 
 func (err sshLoginError) Error() string { return string(err) }
 
+var fingerprintHostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
+
 type sshCredential struct {
-	auth ssh.AuthMethod
+	auth   ssh.AuthMethod
 	secret storedCredential
 }
 
@@ -29,6 +31,39 @@ type sshLoginInput struct {
 	Password   string `json:"password,omitempty"`
 	PrivateKey string `json:"private_key,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
+}
+
+func fetchHostFingerprint(ctx context.Context, address string, port int) (string, error) {
+	target := net.JoinHostPort(address, strconv.Itoa(port))
+	connection, err := (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", target)
+	if err != nil {
+		return "", sshLoginError("无法连接 SSH 地址，请检查主机、端口及网络")
+	}
+	defer connection.Close()
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := connection.SetDeadline(deadline); err != nil {
+			return "", err
+		}
+	}
+	var fingerprint string
+	config := &ssh.ClientConfig{
+		HostKeyAlgorithms: fingerprintHostKeyAlgorithms,
+		User:              "veilbridge-fingerprint-probe",
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint = ssh.FingerprintSHA256(key)
+			return errors.New("host key captured")
+		},
+	}
+	client, _, _, err := ssh.NewClientConn(connection, target, config)
+	if client != nil {
+		client.Close()
+	}
+	if fingerprint == "" {
+		return "", sshLoginError("无法获取 SSH 主机指纹，请检查 SSH 服务及网络")
+	}
+	return fingerprint, nil
 }
 
 func (input sshLoginInput) credential(method string) (sshCredential, error) {
@@ -128,7 +163,7 @@ func runCredentialSSH(ctx context.Context, server serverRecord, command string, 
 		},
 	}
 	if server.HostFingerprint != "" {
-		config.HostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
+		config.HostKeyAlgorithms = fingerprintHostKeyAlgorithms
 	}
 	clientConn, channels, requests, err := ssh.NewClientConn(connection, address, config)
 	if err != nil {

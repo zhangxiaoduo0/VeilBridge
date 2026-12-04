@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
@@ -18,6 +20,80 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
+
+func TestFetchedHostFingerprintWorksWithMultipleHostKeyTypes(t *testing.T) {
+	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSigner, err := ssh.NewSignerFromKey(hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaSigner, err := ssh.NewSignerFromKey(ecdsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSigner, err := ssh.NewSignerFromKey(clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authAttempts := make(chan struct{}, 4)
+	target := &ssh.ServerConfig{
+		PublicKeyCallback: func(metadata ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			authAttempts <- struct{}{}
+			if metadata.User() != "operator" || ssh.FingerprintSHA256(key) != ssh.FingerprintSHA256(clientSigner.PublicKey()) {
+				return nil, errors.New("unexpected public key authentication")
+			}
+			return nil, nil
+		},
+	}
+	target.AddHostKey(ecdsaSigner)
+	target.AddHostKey(edSigner)
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := listener.Addr().(*net.TCPAddr)
+	finished := make(chan error, 2)
+	go func() {
+		for range 2 {
+			finished <- serveTestSSH(listener, target, "printf 'VEILBRIDGE_SSH_OK\\n'", func(channel ssh.Channel) error {
+				_, err := io.WriteString(channel, "VEILBRIDGE_SSH_OK\n")
+				return err
+			}, 0)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fingerprint, err := fetchHostFingerprint(ctx, address.IP.String(), address.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if <-finished == nil || len(authAttempts) != 0 {
+		t.Fatal("probe must stop before authentication")
+	}
+	server := serverRecord{Name: "fixture", Address: address.IP.String(), Port: address.Port, User: "operator", AuthMethod: "key",
+		HostFingerprint: fingerprint, credential: sshCredential{auth: ssh.PublicKeys(clientSigner)}}
+	if err := testSSH(ctx, server); err != nil {
+		t.Fatalf("fingerprint obtained from a multi-key SSH server did not work for login: %v", err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if fingerprint != ssh.FingerprintSHA256(edSigner.PublicKey()) {
+		t.Fatal("expected the configured host-key preference to select ED25519")
+	}
+}
 
 func TestSSHPasswordAndPrivateKeyLogin(t *testing.T) {
 	useEphemeralKey(t)

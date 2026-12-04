@@ -230,6 +230,32 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 		}
 		writeJSON(writer, http.StatusCreated, server)
 	})
+	mux.HandleFunc("/api/servers/host-fingerprint", func(writer http.ResponseWriter, request *http.Request) {
+		if !validAPIRequest(writer, request, true) {
+			return
+		}
+		var input struct {
+			Address string `json:"address"`
+			Port    int    `json:"port"`
+		}
+		if err := decodeAPIJSON(writer, request, &input); err != nil {
+			http.Error(writer, "SSH 地址无效", http.StatusBadRequest)
+			return
+		}
+		server := serverRecord{Name: "fingerprint", Address: input.Address, Port: input.Port, User: "probe"}
+		if err := server.validate(); err != nil {
+			http.Error(writer, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(request.Context(), 10*time.Second)
+		defer cancel()
+		fingerprint, err := fetchHostFingerprint(ctx, server.Address, server.Port)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]string{"host_fingerprint": fingerprint})
+	})
 	mux.HandleFunc("/api/servers/", serverActionHandler(config, check))
 	mux.HandleFunc("/api/model/models", func(writer http.ResponseWriter, request *http.Request) {
 		if !validAPIRequest(writer, request, false) {

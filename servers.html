@@ -33,7 +33,7 @@
         {{if .Servers}}
         <ul class="server-list" id="server-list">
           {{range .Servers}}
-          <li data-server-id="{{.ID}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
+          <li data-server-id="{{.ID}}" data-address="{{.Address}}" data-port="{{.Port}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
             <div class="server-details">
               <div class="server-title"><a class="server-name" href="/chat?server={{.ID}}">{{.Name}}</a><span class="badge{{if eq .AccessMode "operations"}} badge-operation{{end}}">{{if eq .AccessMode "operations"}}执行操作{{else}}只读操作{{end}}</span></div>
               <span class="technical">{{.User}} @ {{.Address}} · 端口 {{.Port}} · {{if eq .AuthMethod "password"}}密码登录{{else if eq .AuthMethod "key"}}私钥登录{{else}}本机 OpenSSH{{end}}</span>
@@ -83,7 +83,7 @@
             <label id="password-field">密码<input name="password" type="password" required maxlength="4096" autocomplete="new-password"></label>
             <label id="private-key-field" hidden>SSH 私钥文件<input name="private_key_file" type="file" disabled></label>
             <label id="passphrase-field" hidden>私钥口令（如需要）<input name="passphrase" type="password" maxlength="4096" autocomplete="new-password" disabled></label>
-            <label>已核对的 SSH 主机指纹（可选）<input name="host_fingerprint" spellcheck="false" placeholder="SHA256:…"></label>
+            <label>SSH 主机指纹（可选，留空时自动获取并确认）<input name="host_fingerprint" spellcheck="false" placeholder="SHA256:…"></label>
           </fieldset>
           <fieldset class="field-grid auth-fields">
             <legend>服务器权限</legend>
@@ -91,7 +91,7 @@
             <label class="radio-option"><input type="radio" name="access_mode" value="operations"> 执行操作</label>
             <p class="technical">执行操作直接使用该 SSH 登录用户运行命令，可安装软件或修改配置；命令执行前需预览并确认。远程权限取决于服务器端的 SSH 账户设置。</p>
           </fieldset>
-          <p class="technical">指纹留空时使用本机 known_hosts。密码和私钥加密保存在本机配置中，密钥由系统凭据库保管。</p>
+          <p class="technical">首次连接请通过可信渠道核对服务器指纹。密码和私钥加密保存在本机配置中，密钥由系统凭据库保管。</p>
           <button type="submit">保存服务器</button>
           <p class="form-status" id="add-status" role="status"></p>
         </form>
@@ -105,6 +105,7 @@
         <label data-credential="key" hidden>SSH 私钥文件<input name="private_key_file" type="file" disabled></label>
         <label data-credential="key" hidden>私钥口令（如需要）<input name="passphrase" type="password" autocomplete="off" maxlength="4096" disabled></label>
         <label data-credential="fingerprint" hidden>SSH 主机指纹<input name="host_fingerprint" spellcheck="false" placeholder="SHA256:…" disabled></label>
+        <button type="button" class="secondary" id="fetch-fingerprint" hidden>获取服务器指纹</button>
         <div class="actions">
           <button type="submit">保存凭据</button>
           <button type="button" class="secondary" id="credentials-cancel">取消</button>

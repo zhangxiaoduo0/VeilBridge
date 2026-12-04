@@ -57,7 +57,7 @@ Windows PowerShell 使用 `go build -o veilbridge.exe .`，然后运行 `./veilb
 
 本地配置位于 `~/.config/veilbridge/config.json`，整份文件以加密信封形式保存（`version`、`nonce`、`payload`），不包含服务器地址、账户或凭据明文。首次启动时会把已有的明文配置自动迁移为加密格式。若系统凭据库不可用，VeilBridge 无法读写配置并会提示错误，而不会退化到明文存储。删除服务器时，其凭据会从内存和配置文件中一并移除。API 与页面只返回主机登记信息，从不返回凭据。
 
-SSH 在认证前验证主机密钥。从可信服务器控制台运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 可查看 ED25519 指纹。可在添加时填写，也可在现有登记旁点“设置主机指纹”。如果本机 `~/.ssh/known_hosts` 已有核对过的记录，也可使用该记录。此前通过 OpenSSH 配置的历史登记继续使用本机 OpenSSH。
+SSH 在认证前验证主机密钥。添加服务器时留空指纹，VeilBridge 会读取服务器提供的指纹并要求确认；请通过可信服务器控制台核对后再保存，例如运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查看 ED25519 指纹（具体密钥类型以服务器提供的为准）。已有登记可以点击“设置主机指纹”，再点击“获取服务器指纹”。指纹保存在本机配置中，后续变化时连接会被拒绝。未登记指纹的历史配置仍使用本机 `~/.ssh/known_hosts`；此前通过 OpenSSH 配置的历史登记继续使用本机 OpenSSH。
 
 问答读取 SSH 账户可访问的 journald 日志。可用该账户运行 `journalctl --since '30 minutes ago' --priority=warning` 核对读取权限。发行版的 `systemd-journal` 或 `adm` 组可能授予全主机日志读取权限，请按账户权限方案分配。
 
