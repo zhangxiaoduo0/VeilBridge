@@ -27,6 +27,7 @@
           <label class="visually-hidden" for="question">发送消息</label>
           <textarea id="question" required rows="2" maxlength="4000" placeholder="向 AI 提问当前进程、资源或日志… Enter 发送，Shift+Enter 换行"></textarea>
           <div class="socket-actions">
+            <label class="agent-toggle"><input id="agent-mode" type="checkbox" checked> Agent 多轮诊断</label>
             <p class="form-status" id="chat-status" role="status"></p>
             <button type="button" class="secondary" id="stop-chat" hidden>停止</button>
             <button type="submit" id="send-chat" aria-label="发送消息">发送 ↑</button>

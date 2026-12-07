@@ -1,15 +1,16 @@
 # VeilBridge
 
-VeilBridge 是运行在本机的 Linux 服务器只读诊断界面。选择一台通过 SSH 接入的服务器，直接询问当前进程、资源用量或近期告警。每次提问都会重新采集，模型回答经本机 Magpie 逐段返回。
+VeilBridge 是运行在本机的 Linux 服务器诊断与操作界面。选择一台通过 SSH 接入的服务器，询问当前进程、资源用量或近期告警。Agent 可按需多轮采集；模型请求经本机 Magpie，回答逐段返回。
 
 VeilBridge 首版只通过本机 Magpie 发起模型请求。模型 API 密钥在 Magpie 中配置，可选择 DeepSeek 或模型列表中已有的其他模型。
 
 ## 数据路径
 
 ```text
-本机浏览器 → VeilBridge ──SSH──→ 远端只读采集
-问题 + 本轮快照 + 最近对话 → VeilBridge → 本机 Magpie → 选中的模型
-模型回答 → Magpie → VeilBridge → 浏览器逐段显示
+本机浏览器 → VeilBridge → 本机 Magpie → 模型厂商
+模型回答或工具请求 → Magpie → VeilBridge → 浏览器显示回答和进度
+Agent 请求的固定采集：VeilBridge ──SSH──→ 当前登记的 Linux 服务器
+采集结果 → VeilBridge → Magpie → 模型厂商，继续诊断
 ```
 
 | 地址 | 用途 |
@@ -23,7 +24,7 @@ VeilBridge 首版只通过本机 Magpie 发起模型请求。模型 API 密钥�
 
 ## 启动 VeilBridge
 
-运行环境为 Windows、macOS 或 Linux 本机，源码构建需要 Go 1.24 或更新版本。进入项目目录运行 `go run .`。
+运行环境为 Windows、macOS 或 Linux 本机，源码构建需要 Go 1.26 或更新版本。进入项目目录运行 `go run .`。
 
 ```bash
 go run .
@@ -66,10 +67,12 @@ SSH 在认证前验证主机密钥。添加服务器时留空指纹，VeilBridge
 1. 在服务器列表中填写连接信息并选择 SSH 登录方式，然后点击“保存服务器”。
 2. 添加后点击“测试 SSH”。测试只运行固定的 `printf` 连通性探测，不执行任意命令。
 3. 配置好 Magpie 后，点击服务器名称进入聊天窗口。
-4. 输入消息并按 Enter 发送，Shift+Enter 换行。VeilBridge 根据问题选择采集内容。
+4. 输入消息并按 Enter 发送，Shift+Enter 换行。默认开启 Agent 多轮诊断；模型可按需选择进程、资源或告警统计，最多四轮采集，每轮最多三个只读工具调用。取消勾选可使用原有的单轮快照问答。
 5. 回答逐段出现后可继续追问，生成期间可点“停止”。当前页面最多携带最近 4 轮对话，刷新页面即开始新会话。
 
 进程列表按 CPU 用量展示最多 60 项，包括 PID、父 PID、CPU、内存、状态和进程名。资源采集读取系统负载、内存与本地磁盘。主机概览包含两者。近期告警仅发出本机汇总的严重级别与类别计数。
+
+Agent 仅能调用固定的只读采集工具，不接收或执行模型生成的任意命令。写操作仍须在执行面板预览和确认。所选模型和 Magpie 渠道必须支持 OpenAI Chat Completions 流式工具调用。脱敏依赖 Magpie 对实际请求字段启用的规则，务必用合成数据验证工具结果、消息及参数；日志原文不发送，但进程名、资源信息和用户问题可能包含敏感数据。
 
 可搜索服务器列表并移除登记信息。移除服务器不会删除远端日志、撤销 SSH 密钥或关闭服务器上的其他服务。聊天页面显示的模型回答只保留在当前浏览器页面。
 
@@ -114,6 +117,8 @@ node --check app.js
 
 验证 Magpie 脱敏时，可用 `TEST-EMAIL-91@example.invalid` 等虚构值和能检查请求内容的测试上游。`/models` 只验证网关连通性和模型列表。
 
+要用本机 Magpie 做真实模型兼容性验证，将环境变量 `VEILBRIDGE_SMOKE_MAGPIE_MODEL` 设为已配置的模型 ID，然后运行 `go test -run '^TestAgentMagpieSyntheticSmoke$' -count=1`。此测试通过默认本机网关发送合成数据，不访问 SSH 服务器，不验证厂商侧脱敏是否生效，并可能消耗模型额度。
+
 ## 可选 Cover 脱敏代理和统计上报
 
 此仓库也保留 Cover v0.3.0 安装脚本和历史功能。VeilBridge 不调用 Cover 的代理作为它自己的模型路径；服务器问答固定使用已配置的本机 Magpie 网关。你仍可以独立使用 Cover 管理模型客户端请求，并阅读 [Cover 上游项目](https://github.com/DavidCarliez/cover) 与随附的 `deploy/config.example.yaml`。
@@ -148,4 +153,4 @@ go run . -mode agent -manager-url https://manager.example:8321 \
 
 ## 首版范围
 
-实时问答使用固定的只读采集命令，服务管理由用户单次确认，最近对话只保留在当前浏览器页面。面向外部 AI 工具的 MCP 接口、直接模型后端和 Magpie 插件属于后续范围。
+内置 Agent 和单轮问答均使用固定的只读采集命令，与 Cover 的统计上报 Agent 相互独立。服务管理由用户单次确认，最近对话只保留在当前浏览器页面。面向外部 AI 工具的 MCP 接口、直接模型后端和 Magpie 插件属于后续范围。

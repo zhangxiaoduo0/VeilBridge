@@ -525,7 +525,9 @@ function setupChat(page) {
       setStatus(chatStatus, "请输入 1–4000 字的分析问题。", true);
       return;
     }
-    const payload = { server_id: page.dataset.serverId, question: text, scope: "auto", history };
+    const payload = { server_id: page.dataset.serverId, question: text, scope: "auto", history: history.slice(), agent: document.querySelector("#agent-mode").checked };
+    const encoder = new TextEncoder();
+    while (encoder.encode(JSON.stringify(payload)).length > 64 * 1024 && payload.history.length) payload.history.splice(0, 2);
     const article = document.createElement("article");
     const prompt = document.createElement("p");
     const answer = document.createElement("p");
@@ -543,6 +545,7 @@ function setupChat(page) {
     setStatus(chatStatus, "等待回复…");
     try {
       await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
+        if (type === "status") setStatus(chatStatus, text);
         if (type === "delta") {
           if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
           const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
@@ -551,8 +554,11 @@ function setupChat(page) {
         }
       });
       lastCompletedReply = answer.textContent.trim();
-      history = [...history, { role: "user", content: [...text].slice(0, 1500).join("") },
-        { role: "assistant", content: [...answer.textContent].slice(0, 1500).join("") }].slice(-8);
+      if (encoder.encode(answer.textContent).length <= 40 * 1024) {
+        history = [...history, { role: "user", content: text }, { role: "assistant", content: answer.textContent }].slice(-8);
+      } else {
+        history = [];
+      }
       setStatus(chatStatus, "");
     } catch (error) {
       if (!answer.textContent) article.remove();

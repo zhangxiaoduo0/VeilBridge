@@ -98,13 +98,14 @@ func liveChatHandler(config *configStore, collect func(context.Context, serverRe
 			Question string        `json:"question"`
 			Scope    string        `json:"scope"`
 			History  []chatMessage `json:"history"`
+			Agent    bool          `json:"agent"`
 		}
 		if err := decodeAPIJSON(writer, request, &input); err != nil || !serverIDPattern.MatchString(input.ServerID) || strings.TrimSpace(input.Question) == "" || len([]rune(input.Question)) > 4000 || len(input.History) > 8 {
 			http.Error(writer, "问题或聊天记录无效", http.StatusBadRequest)
 			return
 		}
 		for _, message := range input.History {
-			if (message.Role != "user" && message.Role != "assistant") || len([]rune(message.Content)) > 1500 {
+			if (message.Role != "user" && message.Role != "assistant") || len(message.Content) > 40<<10 {
 				http.Error(writer, "聊天记录格式无效或超出长度限制", http.StatusBadRequest)
 				return
 			}
@@ -143,6 +144,14 @@ func liveChatHandler(config *configStore, collect func(context.Context, serverRe
 			}
 			flusher.Flush()
 			return nil
+		}
+		if input.Agent {
+			if err := runDiagnosticAgent(request.Context(), gateway, settings.Model.Model, strings.TrimSpace(input.Question), input.History, server, collect, emit); err != nil {
+				_ = emit("error", err.Error())
+				return
+			}
+			_ = emit("done", "")
+			return
 		}
 		scope := diagnosticScope(input.Scope, input.Question, input.History)
 		if err := emit("status", "正在通过 SSH 读取当前主机状态…"); err != nil {
