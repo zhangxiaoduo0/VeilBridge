@@ -242,7 +242,7 @@ async function readEventStream(path, payload, signal, onEvent) {
       for (const line of lines) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
-        if (event.type === "done") return;
+        if (event.type === "done") return event;
         if (event.type === "error") throw new Error(event.text);
         onEvent(event);
       }
@@ -350,17 +350,24 @@ function setupChat(page) {
   const confirmAction = document.querySelector("#operation-confirm");
   const cancelAction = document.querySelector("#operation-cancel");
   const extractCommands = document.querySelector("#extract-commands");
+  const sessionSelect = document.querySelector("#session-select");
+  const sessionNew = document.querySelector("#session-new");
+  const sessionDelete = document.querySelector("#session-delete");
   const canOperate = Boolean(prepareAction && execCommandInput);
   let activeChat = null;
   let operating = false;
   let pendingOperation = null;
-  let history = [];
+  let session = null;
+  let sessionsBusy = false;
   let lastCompletedReply = "";
   let extractingCommands = false;
 
   function updateControls() {
-    sendChat.disabled = Boolean(activeChat) || operating || Boolean(pendingOperation) || !question.value.trim();
+    sendChat.disabled = Boolean(activeChat) || sessionsBusy || !session || operating || Boolean(pendingOperation) || !question.value.trim();
     stopChat.hidden = !activeChat;
+    sessionSelect.disabled = sessionsBusy || Boolean(activeChat) || operating || Boolean(pendingOperation) || extractingCommands;
+    sessionNew.disabled = sessionSelect.disabled;
+    sessionDelete.disabled = sessionSelect.disabled || !session;
     if (canOperate) {
       prepareAction.disabled = operating || Boolean(pendingOperation) || extractingCommands || !execCommandInput.value.trim();
       execCommandInput.disabled = operating || Boolean(pendingOperation) || extractingCommands;
@@ -368,6 +375,88 @@ function setupChat(page) {
     }
     if (confirmation) confirmation.hidden = !pendingOperation;
   }
+
+  async function refreshSessions(selectedID) {
+    const list = await callAPI(`/api/chat/conversations?${new URLSearchParams({ server_id: page.dataset.serverId })}`);
+    sessionSelect.replaceChildren(...list.map((item) => {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.title;
+      return option;
+    }));
+    if (selectedID) sessionSelect.value = selectedID;
+    if (!sessionSelect.value && list.length) sessionSelect.value = list[0].id;
+  }
+
+  function renderSession() {
+    answers.replaceChildren();
+    lastCompletedReply = "";
+    const url = new URL(window.location.href);
+    if (session) url.searchParams.set("session", session.id);
+    else url.searchParams.delete("session");
+    window.history.replaceState(window.history.state, "", url);
+    if (!session) return;
+    for (let index = 0; index + 1 < session.messages.length; index += 2) {
+      const article = document.createElement("article");
+      for (const [message, className] of [[session.messages[index], "message-text chat-user"], [session.messages[index + 1], "message-text chat-reply"]]) {
+        const element = document.createElement("p");
+        element.className = className;
+        element.textContent = message.content;
+        article.append(element);
+      }
+      answers.append(article);
+      lastCompletedReply = session.messages[index + 1].content.trim();
+    }
+    answers.scrollTop = answers.scrollHeight;
+  }
+
+  async function loadSession(id) {
+    const loaded = await callAPI(`/api/chat/conversations?${new URLSearchParams({ server_id: page.dataset.serverId, id })}`);
+    session = loaded;
+    sessionSelect.value = id;
+    renderSession();
+  }
+
+  async function createSession() {
+    session = await callAPI("/api/chat/conversations", "POST", { server_id: page.dataset.serverId, action: "create" });
+    const option = new Option(session.title, session.id, false, true);
+    sessionSelect.prepend(option);
+    sessionSelect.value = session.id;
+    renderSession();
+  }
+
+  async function changeSession(action) {
+    sessionsBusy = true;
+    updateControls();
+    try {
+      if (action === "create") await createSession();
+      else if (action === "delete") {
+        if (!session || !window.confirm(`删除会话「${session.title}」及其聊天记录？`)) return;
+        await callAPI("/api/chat/conversations", "POST", { server_id: page.dataset.serverId, id: session.id, revision: session.revision, action: "delete" });
+        session = null;
+        renderSession();
+        await refreshSessions();
+        if (sessionSelect.value) await loadSession(sessionSelect.value);
+        else await createSession();
+      } else await loadSession(sessionSelect.value);
+      setStatus(chatStatus, "");
+    } catch (error) {
+      if (session) sessionSelect.value = session.id;
+      setStatus(chatStatus, error.message, true);
+    } finally {
+      sessionsBusy = false;
+      updateControls();
+    }
+  }
+
+  sessionNew.addEventListener("click", () => changeSession("create"));
+  sessionDelete.addEventListener("click", () => changeSession("delete"));
+  sessionSelect.addEventListener("change", () => changeSession("load"));
+  sessionsBusy = true;
+  refreshSessions(new URLSearchParams(window.location.search).get("session")).then(async () => {
+    if (sessionSelect.value) await loadSession(sessionSelect.value);
+    else await createSession();
+  }).catch((error) => setStatus(chatStatus, error.message, true)).finally(() => { sessionsBusy = false; updateControls(); });
 
   async function previewOperation(command) {
     if (!canOperate || operating || pendingOperation || extractingCommands) return;
@@ -525,9 +614,7 @@ function setupChat(page) {
       setStatus(chatStatus, "请输入 1–4000 字的分析问题。", true);
       return;
     }
-    const payload = { server_id: page.dataset.serverId, question: text, scope: "auto", history: history.slice(), agent: document.querySelector("#agent-mode").checked };
-    const encoder = new TextEncoder();
-    while (encoder.encode(JSON.stringify(payload)).length > 64 * 1024 && payload.history.length) payload.history.splice(0, 2);
+    if (!session || sessionsBusy) return;
     const article = document.createElement("article");
     const prompt = document.createElement("p");
     const answer = document.createElement("p");
@@ -542,9 +629,10 @@ function setupChat(page) {
     activeChat = new AbortController();
     question.value = "";
     updateControls();
-    setStatus(chatStatus, "等待回复…");
+    setStatus(chatStatus, "正在准备会话上下文…");
     try {
-      await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
+      const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: document.querySelector("#agent-mode").checked };
+      const saved = await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "status") setStatus(chatStatus, text);
         if (type === "delta") {
           if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
@@ -554,16 +642,17 @@ function setupChat(page) {
         }
       });
       lastCompletedReply = answer.textContent.trim();
-      if (encoder.encode(answer.textContent).length <= 40 * 1024) {
-        history = [...history, { role: "user", content: text }, { role: "assistant", content: answer.textContent }].slice(-8);
-      } else {
-        history = [];
-      }
+      session.revision = saved.revision;
+      session.title = saved.title;
+      const selected = sessionSelect.selectedOptions[0];
+      selected.textContent = session.title;
+      sessionSelect.prepend(selected);
+      sessionSelect.value = session.id;
       setStatus(chatStatus, "");
     } catch (error) {
       if (!answer.textContent) article.remove();
       if (!activeChat.signal.aborted && !question.value) question.value = text;
-      setStatus(chatStatus, activeChat.signal.aborted ? "已停止生成。" : error.message, !activeChat.signal.aborted);
+      setStatus(chatStatus, activeChat.signal.aborted ? "已停止生成；可刷新确认会话记录。" : `${error.message}${answer.textContent ? " 当前回答未确认保存，可刷新会话或复制保留。" : ""}`, !activeChat.signal.aborted);
     } finally {
       activeChat = null;
       updateControls();

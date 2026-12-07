@@ -316,7 +316,9 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 	})
 	mux.HandleFunc("/api/chat/preview", chatPreviewHandler(config, pending, collect))
 	mux.HandleFunc("/api/chat/analyze", chatAnalyzeHandler(config, pending))
-	mux.HandleFunc("/api/chat/live", liveChatHandler(config, collectLiveDiagnostics))
+	conversations := &conversationStore{config: config}
+	mux.HandleFunc("/api/chat/live", liveChatWithStore(conversations, collectLiveDiagnostics))
+	mux.HandleFunc("/api/chat/conversations", conversationsHandler(conversations))
 	mux.HandleFunc("/api/chat/commands", commandExtractHandler(config))
 	mux.HandleFunc("/api/servers/operation/prepare", prepareOperationHandler(config, operations))
 	mux.HandleFunc("/api/servers/operation/execute", executeOperationHandler(config, operations, executeOperation))

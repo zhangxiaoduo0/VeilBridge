@@ -19,6 +19,7 @@
     <div class="live-workspace">
       <section class="socket-chat" aria-labelledby="chat-title">
         <div class="socket-head"><h2 id="chat-title">实时问答</h2><span class="technical">{{if eq .Server.AccessMode "operations"}}需手动确认执行{{else}}仅分析日志与资源{{end}}</span></div>
+        <div class="session-bar"><label>会话<select id="session-select" aria-label="选择会话"></select></label><button id="session-new" type="button" class="secondary">新建会话</button><button id="session-delete" type="button" class="secondary">删除会话</button></div>
         <div class="socket-thread">
           <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite" tabindex="0"></section>
           <p class="chat-empty">输入一个问题开始，例如「哪些进程占用内存最多？」</p>

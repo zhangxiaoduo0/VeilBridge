@@ -63,7 +63,10 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .model-settings summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
 .model-settings summary .technical { margin-inline-start: .35rem; }
 #chat-page { display: flex; flex-direction: column; height: calc(100dvh - 4rem); min-height: 21rem; }
-.socket-chat { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; overflow: hidden; }
+.socket-chat { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; overflow: hidden; }
+.session-bar { display:flex; align-items:end; gap:.5rem; padding:.6rem 1rem; border-bottom:1px solid var(--line); }
+.session-bar label { flex:1; min-width:0; font-size:.8rem; }
+.session-bar button { width:auto; white-space:nowrap; }
 .socket-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .65rem; padding: .75rem 1rem; border-bottom: 1px solid var(--line); }
 .socket-thread { display: grid; min-height: 0; }
 .socket-messages, .chat-empty { grid-area: 1 / 1; }
@@ -118,6 +121,8 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .operation-stderr, .operation-notice { color: #be2719; }
 @media (max-width: 48rem) {
   main { margin: 1rem auto; }
+  .session-bar { flex-wrap: wrap; }
+  .session-bar label { flex-basis: 100%; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   #chat-page { height: calc(100dvh - 2rem); }
   #chat-page[data-access-mode="operations"] { height: auto; }

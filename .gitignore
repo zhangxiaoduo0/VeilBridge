@@ -1,2 +1,6 @@
 /.gocache/
 /dist/
+/.gomodcache/
+/*.exe
+/*.exe~
+/cover_*_linux_*.tar.gz
