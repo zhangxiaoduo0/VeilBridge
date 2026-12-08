@@ -15,12 +15,18 @@ func main() {
 	if err != nil {
 		log.Fatal("cannot determine the user configuration directory")
 	}
+	defaultConfigPath := filepath.Join(configDir, "veilbridge", "config.json")
+	if err := os.MkdirAll(filepath.Dir(defaultConfigPath), 0700); err != nil {
+		log.Printf("无法访问配置目录 %s：%v，将使用工作目录", defaultConfigPath, err)
+		cwd, _ := os.Getwd()
+		defaultConfigPath = filepath.Join(cwd, "veilbridge-config.json")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		log.Fatal("cannot determine the user home directory")
 	}
 	auditPath := flag.String("audit", filepath.Join(home, ".local", "share", "cover", "redactions.log"), "Cover audit log path")
-	configPath := flag.String("config", filepath.Join(configDir, "veilbridge", "config.json"), "VeilBridge local configuration path")
+	configPath := flag.String("config", defaultConfigPath, "VeilBridge local configuration path")
 	mode := flag.String("mode", "local", "local, agent, or manager")
 	managerURL := flag.String("manager-url", "", "HTTPS manager ingest origin (agent mode)")
 	node := flag.String("node", "", "operator-assigned node ID (agent mode)")
