@@ -54,6 +54,26 @@ func TestLocalApplicationPagesAndCrossOriginGuards(t *testing.T) {
 	}
 }
 
+func TestServerPageHidesSandboxSettings(t *testing.T) {
+	useEphemeralKey(t)
+	root := t.TempDir()
+	store := &configStore{path: filepath.Join(root, "config.json")}
+	if err := store.change(func(config *localConfig) error {
+		config.Servers = []serverRecord{{ID: strings.Repeat("a", 32), Name: "fixture", Address: "host.example", User: "operator", Port: 22,
+			diagnostic: &sandboxIdentity{User: "diagnostics"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	applicationHandler(filepath.Join(root, "audit.log"), store.path, nil, nil).ServeHTTP(response, localAPIRequest(http.MethodGet, "/", nil))
+	page := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(page, `data-action="test"`) || !strings.Contains(page, `id="blacklist-form"`) ||
+		strings.Contains(page, "data-sandbox=") || strings.Contains(page, `id="sandbox-dialog"`) {
+		t.Fatalf("unexpected server settings UI: status %d", response.Code)
+	}
+}
+
 func TestPreviewHidesLogTextAndAcceptsMultibyteQuestions(t *testing.T) {
 	useEphemeralKey(t)
 	root := t.TempDir()

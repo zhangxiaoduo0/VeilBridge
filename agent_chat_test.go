@@ -69,6 +69,60 @@ func TestAgentMultipleRoundsAndScopeIsolation(t *testing.T) {
 	}
 }
 
+func TestAgentAcceptsFourParallelToolRequests(t *testing.T) {
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		var body struct {
+			Messages []agentMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"resources\"}"}},{"index":1,"id":"two","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"warnings\"}"}},{"index":2,"id":"three","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"processes\"}"}},{"index":3,"id":"four","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"resources\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		if len(body.Messages) != 7 || len(body.Messages[2].ToolCalls) != 4 || body.Messages[6].ToolCallID != "four" {
+			t.Errorf("not all tool results returned: %+v", body.Messages)
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer gateway.Close()
+	calls := 0
+	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(context.Context, serverRecord, string) (string, error) {
+		calls++
+		return "fixture", nil
+	}, func(string, string) error { return nil })
+	if err != nil || requests != 2 || calls != 4 {
+		t.Fatalf("four valid tool requests: %v requests=%d calls=%d", err, requests, calls)
+	}
+}
+
+func TestAgentRetriesTruncatedToolCallWithoutExecutingIt(t *testing.T) {
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"partial","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":"}}]},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"采集未完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer gateway.Close()
+	calls := 0
+	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(context.Context, serverRecord, string) (string, error) {
+		calls++
+		return "", nil
+	}, func(string, string) error { return nil })
+	if err != nil || requests != 2 || calls != 0 {
+		t.Fatalf("truncated tool call: %v requests=%d calls=%d", err, requests, calls)
+	}
+}
+
 func TestAgentPreservesLongPreviousAnswer(t *testing.T) {
 	useEphemeralKey(t)
 	previous := strings.Repeat("先前说明", 600) + "\n方案 B：使用 nginx 官方源。"
@@ -127,7 +181,7 @@ func TestAgentRejectsTruncatedStream(t *testing.T) {
 		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"stop\"}]}\n\n")
 	}))
 	defer gateway.Close()
-	_, _, err := agentRound(context.Background(), gateway.URL+"/v1", "fixture", nil, false, func(string, string) error { return nil })
+	_, _, err := agentRound(context.Background(), gateway.URL+"/v1", "fixture", nil, false, serverRecord{}, func(string, string) error { return nil })
 	if err == nil {
 		t.Fatal("stream without DONE reported success")
 	}

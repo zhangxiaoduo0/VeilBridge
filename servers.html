@@ -33,7 +33,7 @@
         {{if .Servers}}
         <ul class="server-list" id="server-list">
           {{range .Servers}}
-          <li data-server-id="{{.ID}}" data-address="{{.Address}}" data-port="{{.Port}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
+          <li data-server-id="{{.ID}}" data-address="{{.Address}}" data-port="{{.Port}}" data-user="{{.User}}" data-auth-method="{{.AuthMethod}}" data-access-mode="{{.AccessMode}}" data-search="{{.Name}} {{.Address}}">
             <div class="server-details">
               <div class="server-title"><a class="server-name" href="/chat?server={{.ID}}">{{.Name}}</a><span class="badge{{if eq .AccessMode "operations"}} badge-operation{{end}}">{{if eq .AccessMode "operations"}}执行操作{{else}}只读操作{{end}}</span></div>
               <span class="technical">{{.User}} @ {{.Address}} · 端口 {{.Port}} · {{if eq .AuthMethod "password"}}密码登录{{else if eq .AuthMethod "key"}}私钥登录{{else}}本机 OpenSSH{{end}}</span>
@@ -41,7 +41,12 @@
             <div class="actions">
               <button type="button" class="secondary" data-action="test">测试 SSH</button>
               <button type="button" class="secondary" data-action="permission">切为{{if eq .AccessMode "operations"}}只读{{else}}执行{{end}}</button>
+              {{if $.ShowSandboxSettings}}
+              <button type="button" class="secondary" data-sandbox="configure">{{if .SandboxEnabled}}更新沙箱{{else}}配置沙箱{{end}}</button>
+              {{if .SandboxEnabled}}<button type="button" class="secondary" data-sandbox="test">测试沙箱</button>{{end}}
+              {{end}}
               {{if .AuthMethod}}<button type="button" class="secondary" data-action="credentials">填写凭据</button><button type="button" class="secondary" data-action="fingerprint">设置主机指纹</button>{{end}}
+              {{if and .AuthMethod $.HelperAvailable}}<button type="button" class="secondary" data-action="helper">{{if .HelperInstalled}}更新只读助手{{else}}部署只读助手{{end}}</button>{{end}}
               <button type="button" class="secondary" data-action="delete">移除</button>
             </div>
           </li>
@@ -53,6 +58,16 @@
         {{end}}
       </section>
       <aside class="settings-stack" aria-label="连接设置">
+        <details class="panel">
+          <summary>黑名单配置</summary>
+          <form id="blacklist-form" class="field-grid">
+            <p class="technical">内置高危规则始终启用；下面可添加命令名称，每行一个。黑名单不能覆盖所有 Shell 写法，请继续核对完整命令。</p>
+            <p class="technical" id="blacklist-builtins"></p>
+            <label>自定义禁止命令<textarea id="blacklist-commands" rows="4" spellcheck="false" placeholder="例如 custom-admin"></textarea></label>
+            <button type="submit">保存黑名单</button>
+            <p id="blacklist-status" class="form-status" role="status"></p>
+          </form>
+        </details>
         <details class="panel model-settings">
           <summary>Magpie 网关与模型 <span class="technical" id="model-indicator">{{if .Model}}已配置{{else}}未配置{{end}}</span></summary>
           <form id="model-form" class="field-grid" method="post" data-saved-gateway="{{.Gateway}}" data-saved-model="{{.Model}}">
@@ -91,6 +106,8 @@
             <label class="radio-option"><input type="radio" name="access_mode" value="operations"> 执行操作</label>
             <p class="technical">执行操作直接使用该 SSH 登录用户运行命令，可安装软件或修改配置；命令执行前需预览并确认。远程权限取决于服务器端的 SSH 账户设置。</p>
           </fieldset>
+          {{if .HelperAvailable}}<label class="radio-option"><input name="deploy_helper" type="checkbox"> 保存后部署只读助手</label>
+          <p class="technical">上传 VeilBridge 自带的 Linux 文件到该 SSH 账户目录，按需运行，不提权、不安装 Docker、不开放端口。</p>{{end}}
           <p class="technical">首次连接请通过可信渠道核对服务器指纹。密码和私钥加密保存在本机配置中，密钥由系统凭据库保管。</p>
           <button type="submit">保存服务器</button>
           <p class="form-status" id="add-status" role="status"></p>
@@ -113,6 +130,23 @@
         <p id="credentials-status" class="form-status" role="status"></p>
       </form>
     </dialog>
+    {{if .ShowSandboxSettings}}
+    <dialog id="sandbox-dialog" aria-labelledby="sandbox-title">
+      <form id="sandbox-form" method="dialog" class="field-grid">
+        <h2 id="sandbox-title">配置只读诊断沙箱</h2>
+        <p class="technical">先在远端安装启动器并配置独立的非 root SSH 账户。私钥加密保存在本机。</p>
+        <label>诊断 SSH 账户<input name="user" required maxlength="64" autocomplete="off"></label>
+        <label>诊断 SSH 私钥<input name="private_key_file" type="file" required></label>
+        <label>私钥口令（如需要）<input name="passphrase" type="password" maxlength="4096" autocomplete="off"></label>
+        <div class="actions">
+          <button type="submit">保存沙箱配置</button>
+          <button type="button" class="secondary" id="sandbox-disable">停用</button>
+          <button type="button" class="secondary" id="sandbox-cancel">取消</button>
+        </div>
+        <p id="sandbox-status" class="form-status" role="status"></p>
+      </form>
+    </dialog>
+    {{end}}
   </main>
 </body>
 </html>

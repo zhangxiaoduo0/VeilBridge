@@ -1,5 +1,6 @@
 /.gocache/
 /dist/
+/helperbin/veilbridge-helper-linux-*
 /.gomodcache/
 /*.exe
 /*.exe~

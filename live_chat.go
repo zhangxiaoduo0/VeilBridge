@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"openstudy/internal/hosthelper"
 )
 
 type chatMessage struct {
@@ -58,6 +60,9 @@ func diagnosticScope(scope, question string, history []chatMessage) string {
 }
 
 func collectLiveDiagnostics(ctx context.Context, server serverRecord, scope string) (string, error) {
+	if scope == sandboxDiagnosticScope {
+		return collectSandboxOS(ctx, server)
+	}
 	if scope == "warnings" {
 		summary, err := collectJournal(ctx, server)
 		if err != nil {
@@ -98,16 +103,18 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			return
 		}
 		var input struct {
-			ServerID string        `json:"server_id"`
-			Question string        `json:"question"`
-			Scope    string        `json:"scope"`
-			History  []chatMessage `json:"history"`
-			Agent    bool          `json:"agent"`
-			Session  string        `json:"session_id"`
-			Revision int           `json:"revision"`
+			ServerID     string        `json:"server_id"`
+			Question     string        `json:"question"`
+			Scope        string        `json:"scope"`
+			History      []chatMessage `json:"history"`
+			Agent        bool          `json:"agent"`
+			Session      string        `json:"session_id"`
+			Revision     int           `json:"revision"`
+			SaveEvidence bool          `json:"save_evidence"`
 		}
 		if err := decodeAPIJSON(writer, request, &input); err != nil || !serverIDPattern.MatchString(input.ServerID) || strings.TrimSpace(input.Question) == "" || len([]rune(input.Question)) > 4000 || len(input.History) > 8 ||
-			(input.Session != "" && (!serverIDPattern.MatchString(input.Session) || len(input.History) != 0 || input.Revision < 0)) {
+			(input.Session != "" && (!serverIDPattern.MatchString(input.Session) || len(input.History) != 0 || input.Revision < 0)) ||
+			(input.SaveEvidence && (!input.Agent || input.Session == "")) {
 			http.Error(writer, "问题或聊天记录无效", http.StatusBadRequest)
 			return
 		}
@@ -210,7 +217,21 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			_ = writeEvent(event)
 		}
 		if input.Agent {
-			if err := runDiagnosticAgent(ctx, gateway, settings.Model.Model, question, history, server, collect, emit); err != nil {
+			var archive func(hosthelper.Report) error
+			if input.SaveEvidence {
+				saved := false
+				archive = func(report hosthelper.Report) error {
+					if saved {
+						return nil
+					}
+					if err := store.archiveEvidence(session, report); err != nil {
+						return emit("notice", "未能加密保存日志副本；未写入明文。")
+					}
+					saved = true
+					return emit("notice", "认证日志副本已加密保存；未发送给模型。")
+				}
+			}
+			if err := runDiagnosticAgent(ctx, gateway, settings.Model.Model, question, history, server, collect, emit, archive); err != nil {
 				_ = emit("error", err.Error())
 				return
 			}

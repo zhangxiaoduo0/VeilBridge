@@ -42,6 +42,8 @@ type serverRecord struct {
 	JournalUnit     string `json:"journal_unit,omitempty"`
 	IdentityFile    string `json:"identity_file,omitempty"`
 	credential      sshCredential
+	diagnostic      *sandboxIdentity
+	helperHash      string
 	revision        uint64
 }
 
@@ -233,18 +235,22 @@ func extractExitCode(err error) int {
 }
 
 type localConfig struct {
-	Servers []serverRecord `json:"servers"`
-	Model   modelConfig    `json:"model"`
+	Servers         []serverRecord `json:"servers"`
+	Model           modelConfig    `json:"model"`
+	BlockedCommands []string       `json:"blocked_commands,omitempty"`
 }
 
 type storedLocalConfig struct {
-	Servers []storedServerRecord `json:"servers"`
-	Model   modelConfig          `json:"model"`
+	Servers         []storedServerRecord `json:"servers"`
+	Model           modelConfig          `json:"model"`
+	BlockedCommands []string             `json:"blocked_commands,omitempty"`
 }
 
 type storedServerRecord struct {
 	serverRecord
 	Credential *storedCredential `json:"credential,omitempty"`
+	Diagnostic *sandboxIdentity  `json:"diagnostic,omitempty"`
+	HelperHash string            `json:"helper_sha256,omitempty"`
 }
 
 type configStore struct {
@@ -327,8 +333,11 @@ func (store *configStore) decode(contents []byte, config *localConfig) error {
 	}
 	config.Servers = make([]serverRecord, 0, len(stored.Servers))
 	config.Model = stored.Model
+	config.BlockedCommands = stored.BlockedCommands
 	for _, entry := range stored.Servers {
 		server := entry.serverRecord
+		server.diagnostic = entry.Diagnostic
+		server.helperHash = entry.HelperHash
 		if entry.Credential != nil && !entry.Credential.empty() {
 			if credential, err := entry.Credential.credential(server.AuthMethod); err == nil {
 				server.credential = credential
@@ -399,9 +408,9 @@ func (store *configStore) writeSealed(config localConfig) error {
 	if err != nil {
 		return err
 	}
-	stored := storedLocalConfig{Servers: make([]storedServerRecord, 0, len(config.Servers)), Model: config.Model}
+	stored := storedLocalConfig{Servers: make([]storedServerRecord, 0, len(config.Servers)), Model: config.Model, BlockedCommands: config.BlockedCommands}
 	for _, server := range config.Servers {
-		entry := storedServerRecord{serverRecord: server}
+		entry := storedServerRecord{serverRecord: server, Diagnostic: server.diagnostic, HelperHash: server.helperHash}
 		if !server.credential.secret.empty() {
 			secret := server.credential.secret
 			entry.Credential = &secret
@@ -579,7 +588,7 @@ func runSSHCommand(ctx context.Context, server serverRecord, remoteCommand strin
 		return err
 	}
 	if server.AuthMethod != "" {
-		return runCredentialSSH(ctx, server, remoteCommand, stdout, stderr)
+		return runCredentialSSH(ctx, server, remoteCommand, nil, stdout, stderr)
 	}
 	args := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=8", "-p", fmt.Sprint(server.Port), "-l", server.User}
 	if server.IdentityFile != "" {

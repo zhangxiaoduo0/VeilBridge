@@ -138,7 +138,7 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 					return
 				}
 				if templateName == "servers.html" {
-					writeLocalPage(writer, request, templateName, map[string]any{"Servers": settings.Servers, "Gateway": settings.Model.Gateway, "Model": settings.Model.Model})
+					writeLocalPage(writer, request, templateName, map[string]any{"Servers": settings.Servers, "Gateway": settings.Model.Gateway, "Model": settings.Model.Model, "ShowSandboxSettings": false, "HelperAvailable": helperAvailable()})
 					return
 				}
 				selected, exists := settings.server(request.URL.Query().Get("server"))
@@ -319,7 +319,9 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 	conversations := &conversationStore{config: config}
 	mux.HandleFunc("/api/chat/live", liveChatWithStore(conversations, collectLiveDiagnostics))
 	mux.HandleFunc("/api/chat/conversations", conversationsHandler(conversations))
+	mux.HandleFunc("/api/chat/evidence/delete", evidenceHandler(conversations))
 	mux.HandleFunc("/api/chat/commands", commandExtractHandler(config))
+	mux.HandleFunc("/api/command-blacklist", commandBlacklistHandler(config))
 	mux.HandleFunc("/api/servers/operation/prepare", prepareOperationHandler(config, operations))
 	mux.HandleFunc("/api/servers/operation/execute", executeOperationHandler(config, operations, executeOperation))
 	return mux
@@ -452,6 +454,32 @@ func serverActionHandler(config *configStore, check func(context.Context, server
 			http.NotFound(writer, request)
 			return
 		}
+		if parts[1] == "helper" {
+			deployHelperHandler(config, parts[0], writer, request)
+			return
+		}
+		if parts[1] == "sandbox" {
+			saveSandboxSettings(config, parts[0], writer, request)
+			return
+		}
+		if parts[1] == "sandbox-test" {
+			settings, err := config.load()
+			if err != nil {
+				http.Error(writer, "无法读取服务器配置", http.StatusInternalServerError)
+				return
+			}
+			server, ok := settings.server(parts[0])
+			if !ok {
+				http.NotFound(writer, request)
+				return
+			}
+			if err := testSandboxDiagnostic(request.Context(), server); err != nil {
+				http.Error(writer, err.Error(), http.StatusBadGateway)
+				return
+			}
+			writer.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if parts[1] == "permission" {
 			var input struct {
 				Mode string `json:"access_mode"`
@@ -496,6 +524,9 @@ func serverActionHandler(config *configStore, check func(context.Context, server
 				for index := range settings.Servers {
 					server := &settings.Servers[index]
 					if server.ID == parts[0] && server.AuthMethod != "" {
+						if server.HostFingerprint != fingerprint {
+							server.helperHash = ""
+						}
 						server.HostFingerprint = fingerprint
 						return nil
 					}
@@ -602,6 +633,10 @@ func prepareOperationHandler(config *configStore, operations *operationStore) ht
 			return
 		}
 		operation.Command = command
+		if err := checkCommandBlacklist(command, settings.BlockedCommands); err != nil {
+			http.Error(writer, err.Error(), http.StatusForbidden)
+			return
+		}
 		identifier, err := operations.put(pendingOperation{
 			serverID: server.ID, address: server.Address, port: server.Port, user: server.User,
 			fingerprint: server.HostFingerprint, revision: server.revision, operation: operation,
@@ -659,6 +694,10 @@ func executeOperationHandler(config *configStore, operations *operationStore, ex
 		server, exists := settings.server(operation.serverID)
 		if !exists || server.AccessMode != "operations" {
 			http.Error(writer, "服务器不存在或已切换为只读权限", http.StatusGone)
+			return
+		}
+		if err := checkCommandBlacklist(operation.operation.Command, settings.BlockedCommands); err != nil {
+			http.Error(writer, err.Error(), http.StatusForbidden)
 			return
 		}
 		if server.Address != operation.address || server.Port != operation.port || server.User != operation.user || server.HostFingerprint != operation.fingerprint {

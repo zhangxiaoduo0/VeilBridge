@@ -18,17 +18,18 @@
     </header>
     <div class="live-workspace">
       <section class="socket-chat" aria-labelledby="chat-title">
-        <div class="socket-head"><h2 id="chat-title">实时问答</h2><span class="technical">{{if eq .Server.AccessMode "operations"}}需手动确认执行{{else}}仅分析日志与资源{{end}}</span></div>
-        <div class="session-bar"><label>会话<select id="session-select" aria-label="选择会话"></select></label><button id="session-new" type="button" class="secondary">新建会话</button><button id="session-delete" type="button" class="secondary">删除会话</button></div>
+        <div class="socket-head"><h2 id="chat-title">实时问答</h2><span class="technical">{{if .Server.HelperInstalled}}只读助手已部署{{else if eq .Server.AccessMode "operations"}}需手动确认执行{{else}}基础只读诊断{{end}}</span></div>
+        <div class="session-bar"><label>会话<select id="session-select" aria-label="选择会话"></select></label><button id="session-new" type="button" class="secondary">新建会话</button><button id="session-delete" type="button" class="secondary">删除会话</button><button id="evidence-delete" type="button" class="secondary" title="删除当前会话的加密日志副本，保留聊天记录">删除证据副本</button></div>
         <div class="socket-thread">
           <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite" tabindex="0"></section>
           <p class="chat-empty">输入一个问题开始，例如「哪些进程占用内存最多？」</p>
         </div>
         <form id="question-form" class="socket-composer" method="post">
           <label class="visually-hidden" for="question">发送消息</label>
-          <textarea id="question" required rows="2" maxlength="4000" placeholder="向 AI 提问当前进程、资源或日志… Enter 发送，Shift+Enter 换行"></textarea>
+          <textarea id="question" required rows="2" maxlength="4000" placeholder="{{if .Server.HelperInstalled}}例如：查看 Docker 网络和占用，给出清理建议{{else}}向 AI 提问当前进程、资源或日志{{end}}… Enter 发送，Shift+Enter 换行"></textarea>
           <div class="socket-actions">
             <label class="agent-toggle"><input id="agent-mode" type="checkbox" checked> Agent 多轮诊断</label>
+            {{if .Server.HelperInstalled}}<label class="agent-toggle" title="仅本次认证日志查询；副本加密保存在本机，可单独删除"><input id="save-evidence" type="checkbox"> 本次留档</label>{{end}}
             <p class="form-status" id="chat-status" role="status"></p>
             <button type="button" class="secondary" id="stop-chat" hidden>停止</button>
             <button type="submit" id="send-chat" aria-label="发送消息">发送 ↑</button>

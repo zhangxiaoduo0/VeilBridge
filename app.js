@@ -23,6 +23,10 @@ async function confirmHostFingerprint(address, port) {
   return window.confirm(`服务器 ${address}:${port} 提供的 SSH 主机指纹：\n\n${result.host_fingerprint}\n\n请通过可信渠道核对该指纹。确认匹配并保存吗？`) ? result.host_fingerprint : "";
 }
 
+function confirmHelperDeployment(user, address, port) {
+  return window.confirm(`将只读助手上传到 ${user} @ ${address}:${port} 的 ~/.veilbridge-helpers/，并运行校验。不会使用 sudo 或安装其他组件。确认部署吗？`);
+}
+
 function setupServers(form) {
   const addStatus = document.querySelector("#add-status");
   const addButton = form.querySelector("button");
@@ -77,13 +81,22 @@ function setupServers(form) {
         if (keyFile.size > 24 * 1024) throw new Error("私钥文件不能超过 24 KiB。");
         login.private_key = await keyFile.text();
       }
-      await callAPI("/api/servers", "POST", { server, ...login });
+      const saved = await callAPI("/api/servers", "POST", { server, ...login });
       login.password = "";
       login.private_key = "";
       login.passphrase = "";
       passwordInput.value = "";
       keyInput.value = "";
       passphraseInput.value = "";
+      if (fields.has("deploy_helper") && confirmHelperDeployment(saved.user, saved.address, saved.port)) {
+        setStatus(addStatus, "主机已保存，正在上传和测试只读助手…");
+        try {
+          await callAPI(`/api/servers/${saved.id}/helper`, "POST", {});
+        } catch (error) {
+          setStatus(addStatus, `服务器已保存，助手部署失败：${error.message}。请刷新后在服务器列表重试。`, true);
+          return;
+        }
+      }
       window.location.reload();
     } catch (error) {
       setStatus(addStatus, error.message, true);
@@ -118,6 +131,21 @@ function setupServers(form) {
     const row = button.closest("[data-server-id]");
     const name = row.querySelector(".server-name").textContent;
     const path = `/api/servers/${row.dataset.serverId}`;
+    if (button.dataset.action === "helper") {
+      if (!confirmHelperDeployment(row.dataset.user, row.dataset.address, row.dataset.port)) return;
+      button.disabled = true;
+      setStatus(status, `正在为 ${name} 部署并测试只读助手…`);
+      try {
+        await callAPI(`${path}/helper`, "POST", {});
+        button.textContent = "更新只读助手";
+        setStatus(status, `${name} 的只读助手已通过部署测试。`);
+      } catch (error) {
+        setStatus(status, `${name} · ${error.message}`, true);
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
     const remove = button.dataset.action === "delete";
     const updateCredentials = button.dataset.action === "credentials";
     const updateFingerprint = button.dataset.action === "fingerprint";
@@ -253,6 +281,60 @@ async function readEventStream(path, payload, signal, onEvent) {
   }
 }
 
+function setupSandboxSettings(list) {
+  const dialog = document.querySelector("#sandbox-dialog");
+  const form = document.querySelector("#sandbox-form");
+  const status = document.querySelector("#sandbox-status");
+  const disable = document.querySelector("#sandbox-disable");
+  const cancel = document.querySelector("#sandbox-cancel");
+  const buttons = [...form.querySelectorAll("button")];
+  const serverStatus = document.querySelector("#server-status");
+  let serverPath = "";
+  list.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-sandbox]");
+    if (!button) return;
+    const row = button.closest("[data-server-id]");
+    const path = `/api/servers/${row.dataset.serverId}`;
+    if (button.dataset.sandbox === "test") {
+      button.disabled = true;
+      setStatus(serverStatus, "正在测试沙箱…");
+      try {
+        await callAPI(`${path}/sandbox-test`, "POST", {});
+        setStatus(serverStatus, "沙箱已返回有效的发行版报告；测试未调用模型。");
+      } catch (error) { setStatus(serverStatus, error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    serverPath = path;
+    form.reset();
+    disable.hidden = !row.querySelector('[data-sandbox="test"]');
+    setStatus(status, "");
+    dialog.showModal();
+  });
+  async function save(payload) {
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      await callAPI(`${serverPath}/sandbox`, "POST", await payload());
+      dialog.close();
+      window.location.reload();
+    } catch (error) { setStatus(status, error.message, true); }
+    finally { buttons.forEach((button) => { button.disabled = false; }); }
+  }
+  dialog.addEventListener("cancel", (event) => { if (cancel.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => form.reset());
+  cancel.addEventListener("click", () => dialog.close());
+  disable.addEventListener("click", () => save(() => ({ disable: true })));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    save(async () => {
+      const key = fields.get("private_key_file");
+      if (!key?.size || key.size > 24 * 1024) throw new Error("请选择不超过 24 KiB 的 SSH 私钥文件。");
+      return { user: fields.get("user"), private_key: await key.text(), passphrase: fields.get("passphrase") };
+    });
+  });
+}
+
 function setupModelSettings(modelForm) {
   const gateway = document.querySelector("#gateway");
   const models = document.querySelector("#models");
@@ -334,6 +416,8 @@ function setupModelSettings(modelForm) {
 function setupChat(page) {
   const questionForm = document.querySelector("#question-form");
   const question = document.querySelector("#question");
+  const agentMode = document.querySelector("#agent-mode");
+  const saveEvidence = document.querySelector("#save-evidence");
   const sendChat = document.querySelector("#send-chat");
   const stopChat = document.querySelector("#stop-chat");
   const chatStatus = document.querySelector("#chat-status");
@@ -353,6 +437,7 @@ function setupChat(page) {
   const sessionSelect = document.querySelector("#session-select");
   const sessionNew = document.querySelector("#session-new");
   const sessionDelete = document.querySelector("#session-delete");
+  const evidenceDelete = document.querySelector("#evidence-delete");
   const canOperate = Boolean(prepareAction && execCommandInput);
   let activeChat = null;
   let operating = false;
@@ -368,6 +453,8 @@ function setupChat(page) {
     sessionSelect.disabled = sessionsBusy || Boolean(activeChat) || operating || Boolean(pendingOperation) || extractingCommands;
     sessionNew.disabled = sessionSelect.disabled;
     sessionDelete.disabled = sessionSelect.disabled || !session;
+    evidenceDelete.disabled = sessionSelect.disabled || !session;
+    if (saveEvidence) saveEvidence.disabled = Boolean(activeChat) || !agentMode.checked;
     if (canOperate) {
       prepareAction.disabled = operating || Boolean(pendingOperation) || extractingCommands || !execCommandInput.value.trim();
       execCommandInput.disabled = operating || Boolean(pendingOperation) || extractingCommands;
@@ -450,6 +537,21 @@ function setupChat(page) {
   }
 
   sessionNew.addEventListener("click", () => changeSession("create"));
+  evidenceDelete.addEventListener("click", async () => {
+    if (!session || !window.confirm("删除当前会话保存的认证日志副本？聊天记录和远程日志不会删除。")) return;
+    sessionsBusy = true;
+    updateControls();
+    try {
+      await callAPI("/api/chat/evidence/delete", "POST", { server_id: page.dataset.serverId, session_id: session.id });
+      setStatus(chatStatus, "当前会话的加密证据副本已删除。");
+    } catch (error) {
+      setStatus(chatStatus, error.message, true);
+    } finally {
+      sessionsBusy = false;
+      updateControls();
+    }
+  });
+  agentMode.addEventListener("change", updateControls);
   sessionDelete.addEventListener("click", () => changeSession("delete"));
   sessionSelect.addEventListener("change", () => changeSession("load"));
   sessionsBusy = true;
@@ -631,9 +733,12 @@ function setupChat(page) {
     updateControls();
     setStatus(chatStatus, "正在准备会话上下文…");
     try {
-      const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: document.querySelector("#agent-mode").checked };
+      const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: agentMode.checked, save_evidence: agentMode.checked && Boolean(saveEvidence?.checked) };
+      if (saveEvidence) saveEvidence.checked = false;
+      let evidenceNotice = "";
       const saved = await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "status") setStatus(chatStatus, text);
+        if (type === "notice") evidenceNotice = text;
         if (type === "delta") {
           if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
           const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
@@ -648,7 +753,7 @@ function setupChat(page) {
       selected.textContent = session.title;
       sessionSelect.prepend(selected);
       sessionSelect.value = session.id;
-      setStatus(chatStatus, "");
+      setStatus(chatStatus, evidenceNotice);
     } catch (error) {
       if (!answer.textContent) article.remove();
       if (!activeChat.signal.aborted && !question.value) question.value = text;
@@ -664,7 +769,31 @@ function setupChat(page) {
 
 const serverForm = document.querySelector("#server-form");
 if (serverForm) setupServers(serverForm);
+const serverList = document.querySelector("#server-list");
+if (serverList && document.querySelector("#sandbox-dialog")) setupSandboxSettings(serverList);
 const modelForm = document.querySelector("#model-form");
 if (modelForm) setupModelSettings(modelForm);
+const blacklistForm = document.querySelector("#blacklist-form");
+if (blacklistForm) {
+  const commands = document.querySelector("#blacklist-commands");
+  const status = document.querySelector("#blacklist-status");
+  const submit = blacklistForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  callAPI("/api/command-blacklist").then((rules) => {
+    document.querySelector("#blacklist-builtins").textContent = `内置命令：${rules.builtins.join("、")}；另有清空文件和危险子命令规则。`;
+    commands.value = (rules.commands || []).join("\n");
+    submit.disabled = false;
+  }).catch((error) => setStatus(status, error.message, true));
+  blacklistForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const rules = await callAPI("/api/command-blacklist", "POST", { commands: commands.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) });
+      commands.value = rules.commands.join("\n");
+      setStatus(status, "已保存；此前的操作预览需要重新确认。");
+    } catch (error) { setStatus(status, error.message, true); }
+    finally { submit.disabled = false; }
+  });
+}
 const chatPage = document.querySelector("#chat-page");
 if (chatPage) setupChat(chatPage);

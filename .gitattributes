@@ -1,1 +1,2 @@
 *.sh text eol=lf
+deploy/veilbridge-readonly.py text eol=lf

@@ -128,7 +128,23 @@ func sshHostVerification(fingerprint string) (ssh.HostKeyCallback, error) {
 	return nil, sshLoginError("未找到可用的本机 known_hosts。请核对服务器主机指纹后，在服务器列表点击“设置主机指纹”")
 }
 
-func runCredentialSSH(ctx context.Context, server serverRecord, command string, stdout, stderr io.Writer) error {
+func runCredentialSSH(ctx context.Context, server serverRecord, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+	return withCredentialSSH(ctx, server, func(client *ssh.Client) error {
+		return runSSHSession(client, command, stdin, stdout, stderr)
+	})
+}
+
+func runSSHSession(client *ssh.Client, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+	session, err := client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	session.Stdin, session.Stdout, session.Stderr = stdin, stdout, stderr
+	return session.Run(command)
+}
+
+func withCredentialSSH(ctx context.Context, server serverRecord, use func(*ssh.Client) error) error {
 	if server.credential.auth == nil {
 		return sshLoginError("请在服务器列表点击“填写凭据”后重试")
 	}
@@ -177,12 +193,7 @@ func runCredentialSSH(ctx context.Context, server serverRecord, command string, 
 	}
 	client := ssh.NewClient(clientConn, channels, requests)
 	defer client.Close()
-	session, err := client.NewSession()
-	if err == nil {
-		defer session.Close()
-		session.Stdout, session.Stderr = stdout, stderr
-		err = session.Run(command)
-	}
+	err = use(client)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

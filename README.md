@@ -9,7 +9,7 @@ VeilBridge 首版只通过本机 Magpie 发起模型请求。模型 API 密钥�
 ```text
 本机浏览器 → VeilBridge → 本机 Magpie → 模型厂商
 模型回答或工具请求 → Magpie → VeilBridge → 浏览器显示回答和进度
-Agent 请求的固定采集：VeilBridge ──SSH──→ 当前登记的 Linux 服务器
+Agent 请求的只读采集：VeilBridge ──SSH──→ 当前登记的 Linux 服务器或随附的只读助手
 采集结果 → VeilBridge → Magpie → 模型厂商，继续诊断
 ```
 
@@ -20,7 +20,7 @@ Agent 请求的固定采集：VeilBridge ──SSH──→ 当前登记的 Linu
 | `127.0.0.1:8317` | 既有 Cover 脱敏代理，可选 |
 | `127.0.0.1:8320` | 既有 Cover 统计管理页面，可选 |
 
-`127.0.0.1` 指 VeilBridge 运行主机。VeilBridge 与 Magpie 应运行在同一台电脑。SSH 用于从 Linux 服务器取回日志。本机 Magpie 按自身配置调用模型，远端 Linux 服务器无需运行 Magpie 或 VeilBridge。
+`127.0.0.1` 指 VeilBridge 运行主机。VeilBridge 与 Magpie 应运行在同一台电脑。远端不运行 Magpie 或主界面，也不需要常驻 VeilBridge 服务。可选的只读助手只在 SSH 采集时运行。
 
 ## 启动 VeilBridge
 
@@ -37,7 +37,14 @@ go build -o veilbridge .
 ./veilbridge
 ```
 
-Windows PowerShell 使用 `go build -o veilbridge.exe .`，然后运行 `./veilbridge.exe`。
+**完整构建含远端只读助手**：在 PowerShell 中运行 `./build.ps1`，启动 `./dist/veilbridge.exe`（Linux/macOS 为 `./dist/veilbridge`）。脚本把 Linux amd64 和 arm64 单文件助手嵌入本机程序，不需随安装另发文件。只运行 `go run .` 或直接 `go build` 且未生成助手时，基础问答仍可用，页面不显示部署选项。没有 PowerShell 时可用：
+
+```bash
+for arch in amd64 arm64; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags '-s -w' -o "helperbin/veilbridge-helper-linux-$arch" ./cmd/veilbridge-helper || exit 1
+done
+go build -trimpath -o dist/veilbridge .
+```
 
 浏览器服务只监听回环接口，默认不会暴露到局域网或互联网。配置文件在 `~/.config/veilbridge/config.json`；Windows 使用当前用户的 home 目录。你也可以用 `-config /绝对路径/文件.json` 指定其他位置，用 `-audit /绝对路径/日志` 修改可选 Cover 审计统计日志。
 
@@ -62,17 +69,37 @@ SSH 在认证前验证主机密钥。添加服务器时留空指纹，VeilBridge
 
 问答读取 SSH 账户可访问的 journald 日志。可用该账户运行 `journalctl --since '30 minutes ago' --priority=warning` 核对读取权限。发行版的 `systemd-journal` 或 `adm` 组可能授予全主机日志读取权限，请按账户权限方案分配。
 
+### 随附的只读助手
+
+新增服务器可勾选 **保存后部署只读助手**；已登记的主机可在列表点击 **部署只读助手**。核对主机指纹后，页面会再次显示目标和 SSH 账户，确认才上传。失败不撤销登记，可在列表重试。助手仅需现有非 root 登录账户、OpenSSH SFTP（包括原子重命名扩展）及远端 `uname`、`id`、`sha256sum`，账户目录须可写、可执行。密码和私钥登录均可；旧 OpenSSH 登录登记需先换为页面内的凭据。不会开端口、用 `sudo`、加用户组或安装 Docker、Python、Bubblewrap。
+
+VeilBridge 按架构上传到 `~/.veilbridge-helpers/helper-<服务器ID>`，校验 SHA-256 并试运行后才启用。两种服务器权限的 Agent 问答共用只读协议；实时状态只能调用规定的采集器，认证日志查询脚本仅在隔离副本内执行。更新由用户确认，移除登记不会自动删除远端助手。
+
+- **主机排查**：读取服务状态、监听端口和磁盘。磁盘报告结合实际文件系统容量及可读取的 `/var/log`、`/var/cache`、`/var/lib` 等目录的已分配空间；跨文件系统的子挂载会跳过，受权限、时间和条目上限影响的结果会标为部分数据。目录用量不是可回收量。
+- **有 Docker**：通过只读 Docker Engine API 获取网络端点和容器引用、逐容器资源和可写层，以及镜像、构建缓存、卷、日志用量和引擎回收估算。内置、Compose 标记和 Swarm 网络不会仅因没有本机连接而列为未用。候选未用仍需核对部署；容器 I/O 是累计值；引擎回收估算不能直接相加。日志只统计该账户能量到的当前独立日志文件，不包含轮转日志或 journald。对象数量或权限不足时返回部分结果，不把未测到的值报为零。
+- **无 Docker 或无权限**：如果默认系统或当前账户的 rootless 套接字未发现，报告 `not_detected`；没有权限时报告 `permission_denied`，不会提权或改 Docker 设置。未发现不等于系统一定没安装。本机主机采集不依赖 Docker，仍可按实际用量给清理优先级。Docker 组通常等同主机高权限，不要仅为助手随意授予。
+- **认证日志**：当前助手支持自动读取登录账户可访问的 `/var/log/auth.log`、`/var/log/secure` 和相应 `.gz` 轮转文件；找不到可读文件时尝试 journald 的 SSH 服务。只取最近修改过的文件或近期 journal，最多 1 MiB、journal 10000 行；采集范围、缺失文件和截断会标在报告中。可识别的 SSH 登录记录被整理为时间、成功/失败、认证方式、账户代号和来源 IP，在 Bubblewrap 中可用 `grep | awk | sort` 等分析。账户代号只在单次采样内一致，不代表真实用户名；无法覆盖所有认证日志格式。无法读取、不支持或未发现时不当作零次登录。日志滚动期间的采样可能不一致。
+- **Fail2ban**：通过固定的 `fail2ban-client status` 或 `status <jail>` 读取状态、计数和最多 50 个封禁 IP。是否能访问 Fail2ban 的本地套接字由 SSH 登录账户决定，未安装、未运行、权限不足分别反映在状态中，不自动提权。
+
+认证证据查询需要服务器已有 Bubblewrap（支持 `--disable-userns`、`--size`、`--ro-bind-data`）、Bash、常规 `/usr` 目录以及可用的 Linux 非特权用户命名空间。助手用内存文件传入证据，并只读挂载所需程序和副本；隔离环境不开放宿主机文件、进程目录、网络或套接字，仅 `/tmp` 可临时写入。隔离不可用或超时时，不退回普通 SSH 执行模型脚本。Bubblewrap 并非所有 Linux 环境默认具备，VeilBridge 不自动安装或修改主机安全策略；Docker 与 Fail2ban 状态查询不依赖 Bubblewrap。
+
+已部署旧版助手的服务器，请在列表点击 **更新只读助手** 并确认；否则新工具无法工作。完成后开启 Agent，试问“分析最近 SSH 登录失败的来源，并查看 Fail2ban sshd 状态”。Agent 自行决定采集和多轮分析，无需手工复制命令。权限不足、日志缺失、沙箱不可用、工具返回非零时均以实际结果说明。
+
+认证查询默认不持久化日志原文。聊天框勾选 **本次留档** 可把本次首次采集的原始日志副本通过 SSH 带回，并使用系统凭据库密钥加密保存到 `~/.config/veilbridge/evidence/<服务器ID>/<会话ID>/`，不发送副本给模型；本机磁盘不会写入日志明文。点 **删除证据副本** 可删除当前会话所有留档，聊天和服务器源日志不受影响；删除会话或服务器不会自动清理留档，也可由用户在上述目录手动删除密文。账户代号和 IP 聚合等查询结果经 Magpie 发送，需确认 Magpie 的模型渠道对工具结果实际启用了脱敏；无法保证下游提供商或网关一定会遮蔽所有敏感信息。
+
+例如开启 Agent 问“查 Docker 网络的使用情况、各容器资源，再按存储占用和可回收估算给清理方案”，或“查这台主机磁盘占用，标出最大的可读日志、缓存和数据目录”。数据先经过本机 Magpie；只发送结构化字段，不发送容器环境变量、日志正文或 Docker 原始检查数据。建议仍须核对 Magpie 的实际脱敏记录。任何清理都不会自动执行。
+
 ## 日常使用
 
 1. 在服务器列表中填写连接信息并选择 SSH 登录方式，然后点击“保存服务器”。
 2. 添加后点击“测试 SSH”。测试只运行固定的 `printf` 连通性探测，不执行任意命令。
 3. 配置好 Magpie 后，点击服务器名称进入聊天窗口。
-4. 输入消息并按 Enter 发送，Shift+Enter 换行。默认开启 Agent 多轮诊断；模型可按需选择进程、资源或告警统计，最多四轮采集，每轮最多三个只读工具调用。取消勾选可使用原有的单轮快照问答。
+4. 输入消息并按 Enter 发送，Shift+Enter 换行。默认开启 Agent 多轮诊断，最多四轮采集、总计 12 次工具调用，并预留最后一轮总结；请求超过剩余额度的工具会标为未执行。基础采集支持进程、资源和告警统计；部署随附助手后可组合服务、端口、磁盘、Docker、认证日志和 Fail2ban 数据。取消勾选可使用原有的单轮快照问答。
 5. 回答逐段出现后可继续追问，生成期间可点“停止”。每台服务器可以新建、切换和删除会话；完整记录保存在本机，刷新页面或重启后恢复。上下文超过最近 4 轮或 40 KiB 时，较早对话经 Magpie 自动压缩成摘要，尽量保留最近两轮原文；原始记录不会因为摘要而删除。每个会话加密前的内容上限为 1 MiB，达到上限后需要新建会话。
 
 进程列表按 CPU 用量展示最多 60 项，包括 PID、父 PID、CPU、内存、状态和进程名。资源采集读取系统负载、内存与本地磁盘。主机概览包含两者。近期告警仅发出本机汇总的严重级别与类别计数。
 
-Agent 仅能调用固定的只读采集工具，不接收或执行模型生成的任意命令。写操作仍须在执行面板预览和确认。所选模型和 Magpie 渠道必须支持 OpenAI Chat Completions 流式工具调用。脱敏依赖 Magpie 对实际请求字段启用的规则，务必用合成数据验证工具结果、消息及参数；日志原文不发送，但进程名、资源信息和用户问题可能包含敏感数据。会话摘要和所需的旧对话也通过 Magpie 发送给所选模型。摘要失败时保留原文并提示，不会悄悄丢弃记录。
+两种服务器权限的聊天使用同样的工具。Agent 不通过普通 SSH 执行模型命令；认证查询只在 Bubblewrap 内分析字段副本，旧进阶诊断只在隔离环境查询管理员批准的证据。写操作仍须人工预览和确认。Magpie 渠道须支持 OpenAI Chat Completions 流式工具调用。固定告警统计不发送日志正文；查询结果会经 Magpie，应验证实际渠道对消息、工具参数和结果的脱敏。会话摘要和旧对话也经 Magpie 发送；摘要失败时保留原文并提示。
 
 可搜索服务器列表并移除登记信息。移除服务器不会删除远端日志、撤销 SSH 密钥或关闭服务器上的其他服务。聊天会话保存在本机配置目录的 `conversations` 子目录中，使用系统凭据库的数据密钥加密；删除会话会删除对应的本地密文文件。移除服务器不会自动删除其本地会话文件。
 
@@ -85,10 +112,31 @@ Agent 仅能调用固定的只读采集工具，不接收或执行模型生成�
 - 例如可提交 `apt-get install -y nginx` 安装软件，或 `sudo -n sed -i s/old/new/ /etc/example.conf` 修改配置（由 SSH 用户的账户和 sudoers 权限决定是否成功）。
 - 每条命令先显示服务器、SSH 用户和完整命令，用户点击“确认执行”后才执行。确认令牌有效 5 分钟、一次性使用，并绑定服务器配置、凭据版本和命令；切换为只读或更新设置后，旧预览失效。
 - 命令执行期间，页面实时显示远端发出的标准输出和错误输出，结束时显示执行结果。最多显示 512 KiB 输出，超出部分省略。部分程序会自行缓冲输出，页面在服务器发出数据后显示。
-- 命令先显示在确认面板中，确认令牌有效 5 分钟并仅可使用一次。VeilBridge 不再用自定义命令分类或黑名单替用户判断远端权限；仅校验命令为空、NUL 字符和长度，远端 SSH shell 按服务器账户权限运行命令。请在确认前检查命令内容和目标主机。
-- 聊天模型不直接运行命令；使用执行面板输入命令，核对目标和用户后确认。
+- 在服务器列表的 **黑名单配置** 中，每行可增加一个禁止的命令名，保存到本机加密配置，适用于所有执行服务器。内置规则不可关闭，拦截常见的删除、清空、磁盘格式化和关机等命令。预览和确认都会检查。黑名单是防误操作，不是任意 Shell 的安全边界，也不能保证远程脚本和命令的间接副作用。生产权限仍须由远端账户和 `sudoers` 约束。
+- 聊天模型不能通过普通 SSH 运行命令。对宿主机的修改只能在执行面板人工预览、核对目标和用户后确认。
 - 多行命令使用 shell 解析器识别语句（包括续行、管道和 heredoc），在同一个 SSH shell 中依次执行，并启用 `set -e`。语句返回非零退出码时停止，页面显示步骤和退出码；环境变量和工作目录在本次执行中保留。`|| true` 会将失败转为成功，管道默认以最后一个命令的退出码为准。单行命令行为不变。
 - 问答结束后不会额外调用模型整理命令。需要复用回答里的命令时，点击“从 AI 回复提取命令”，VeilBridge 会仅针对最近一条回答做一次按需总结，把可直接逐行执行的命令填入命令框；这一步可能多等 1–2 秒。
+
+### 旧版 Bubblewrap 进阶诊断（可选）
+
+**实时状态**来自固定的只读采集器：systemd 服务列表、指定 `.service` 的状态和退出码、监听端口、本地文件系统容量。**证据查询**在 Bubblewrap 内运行，可用管道、`grep`、`awk`、`sort` 等组合分析 `/evidence`，不按故障类型或命令名限定。`/evidence` 是批准数据的快照，不是宿主机根目录；没有宿主机进程目录、控制套接字或操作密钥，不能联网。只有私有临时空间可写。隔离查询失败，不回退到普通 SSH 执行脚本。
+
+1. 在远端使用发行版包装好 Bubblewrap（支持 `--disable-userns` 和 `--size`）、Python 3、Bash、`libseccomp.so.2` 与 GNU `timeout`。需要常见合并 `/usr` 布局和可用的非特权用户命名空间；不要为通过测试关闭系统全局安全策略。实时采集还需要 systemd、`ss`、`df`，不为读取而提权。
+2. 安装固定入口：`sudo install -D -o root -g root -m 0755 deploy/veilbridge-readonly.py /usr/local/libexec/veilbridge-readonly`。为独立的非 root、无 sudo、无额外特权组的 SSH 账户配置专用公钥，使用管理员维护的 `restrict,command="/usr/local/libexec/veilbridge-readonly"` 强制命令。不得复用操作密钥；禁止该账户其他登录途径，确保入口和上层目录不可被它写入。原服务器的普通 SSH 登录方式不变。
+3. 将审查并脱敏的配置片段、近期日志副本、版本或目录占用清单发布至 `/var/lib/veilbridge/evidence`，建议注明采集时间。目录及上层路径、文件均须由 root 所有、组和其他用户不可写；诊断账户仅需读取权限。拒绝符号链接、硬链接和设备文件。不要发布原始 `/etc`、密钥、令牌或未经审核的日志。证据最多 16 MiB、1024 个条目；单次工具结果最多 16 KiB，可能被截断。
+4. 登记通过可信渠道核对的 SSH 主机指纹。界面入口保持隐藏，通过本机 API 配置。在 PowerShell 替换服务器 ID、专用诊断账户和私钥文件路径。私钥只发送到回环地址，在本机加密保存；若有口令，安全地提供 `passphrase`，不要把明文写入命令历史。
+
+   ```powershell
+   $base = 'http://127.0.0.1:8318'
+   $serverId = '<服务器聊天链接中的 server ID>'
+   $headers = @{ Origin = $base }
+   $settings = @{ user = 'veilbridge-diag'; allow_queries = $true; private_key = Get-Content -Raw -LiteralPath '<专用诊断私钥路径>' }
+   Invoke-RestMethod "$base/api/servers/$serverId/sandbox" -Method Post -Headers $headers -ContentType 'application/json' -Body ($settings | ConvertTo-Json -Compress)
+   Remove-Variable settings
+   Invoke-RestMethod "$base/api/servers/$serverId/sandbox-test" -Method Post -Headers $headers -ContentType 'application/json' -Body '{}'
+   ```
+
+5. 测试接口返回 `204` 表示固定隔离入口通过探测，不调用模型。随后在任一权限模式试问：“先从证据里找 502 和上游地址，再查监听端口和对应服务状态。”也可排查服务启动失败或磁盘异常。通过设置接口提交 `{"disable":true}` 可停用。旧 `sandbox_os` 配置不会自动启用进阶诊断。
 
 ## 日志统计范围
 
@@ -153,4 +201,4 @@ go run . -mode agent -manager-url https://manager.example:8321 \
 
 ## 首版范围
 
-内置 Agent 和单轮问答均使用固定的只读采集命令，与 Cover 的统计上报 Agent 相互独立。服务管理由用户单次确认，会话在本机加密保存。面向外部 AI 工具的 MCP 接口、直接模型后端和 Magpie 插件属于后续范围。
+内置诊断与 Cover 的统计上报 Agent 独立。单轮问答使用固定采集；内置 Agent 可按服务器部署随附助手，旧 Bubblewrap 配置入口仍隐藏。服务管理仍由用户确认，会话在本机加密保存。后续可把更多多步采集、关联和汇总移到远端助手，以减少 SSH 往返；模型请求和人工写操作确认仍由本机负责。
