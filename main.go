@@ -11,12 +11,16 @@ import (
 )
 
 func main() {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal("cannot determine the user configuration directory")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		log.Fatal("cannot determine the service home directory")
+		log.Fatal("cannot determine the user home directory")
 	}
 	auditPath := flag.String("audit", filepath.Join(home, ".local", "share", "cover", "redactions.log"), "Cover audit log path")
-	configPath := flag.String("config", filepath.Join(home, ".config", "veilbridge", "config.json"), "VeilBridge local configuration path")
+	configPath := flag.String("config", filepath.Join(configDir, "veilbridge", "config.json"), "VeilBridge local configuration path")
 	mode := flag.String("mode", "local", "local, agent, or manager")
 	managerURL := flag.String("manager-url", "", "HTTPS manager ingest origin (agent mode)")
 	node := flag.String("node", "", "operator-assigned node ID (agent mode)")
