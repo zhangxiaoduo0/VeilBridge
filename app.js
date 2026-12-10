@@ -475,6 +475,25 @@ function setupChat(page) {
     if (!sessionSelect.value && list.length) sessionSelect.value = list[0].id;
   }
 
+  function replyWriter(element) {
+    let paragraph = null;
+    let currentText = "";
+    return (text) => {
+      const parts = (currentText + text).split(/\r?\n(?:[ \t]*\r?\n)+/);
+      currentText = parts[parts.length - 1];
+      for (const [index, part] of parts.entries()) {
+        if (index > 0) paragraph = null;
+        if (!part.trim()) continue;
+        if (!paragraph) {
+          paragraph = document.createElement("p");
+          element.append(paragraph);
+        }
+        const displayText = part.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
+        if (paragraph.textContent !== displayText) paragraph.textContent = displayText;
+      }
+    };
+  }
+
   function renderSession() {
     answers.replaceChildren();
     lastCompletedReply = "";
@@ -485,14 +504,16 @@ function setupChat(page) {
     if (!session) return;
     for (let index = 0; index + 1 < session.messages.length; index += 2) {
       const article = document.createElement("article");
-      for (const [message, className] of [[session.messages[index], "message-text chat-user"], [session.messages[index + 1], "message-text chat-reply"]]) {
-        const element = document.createElement("p");
-        element.className = className;
-        element.textContent = message.content;
-        article.append(element);
-      }
+      const prompt = document.createElement("p");
+      const answer = document.createElement("div");
+      prompt.className = "message-text chat-user";
+      prompt.textContent = session.messages[index].content;
+      answer.className = "message-text chat-reply";
+      const reply = session.messages[index + 1].content;
+      replyWriter(answer)(reply);
+      article.append(prompt, answer);
       answers.append(article);
-      lastCompletedReply = session.messages[index + 1].content.trim();
+      lastCompletedReply = reply.trim();
     }
     answers.scrollTop = answers.scrollHeight;
   }
@@ -719,12 +740,13 @@ function setupChat(page) {
     if (!session || sessionsBusy) return;
     const article = document.createElement("article");
     const prompt = document.createElement("p");
-    const answer = document.createElement("p");
+    const answer = document.createElement("div");
     prompt.textContent = text;
     prompt.className = "message-text chat-user";
     prompt.setAttribute("aria-label", "你的消息");
     answer.className = "message-text chat-reply";
     answer.setAttribute("aria-label", "助手回复");
+    const appendReply = replyWriter(answer);
     article.append(prompt, answer);
     answers.append(article);
     answers.scrollTop = answers.scrollHeight;
@@ -736,17 +758,20 @@ function setupChat(page) {
       const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: agentMode.checked, save_evidence: agentMode.checked && Boolean(saveEvidence?.checked) };
       if (saveEvidence) saveEvidence.checked = false;
       let evidenceNotice = "";
+      let reply = "";
       const saved = await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "status") setStatus(chatStatus, text);
         if (type === "notice") evidenceNotice = text;
-        if (type === "delta") {
-          if (!answer.textContent) setStatus(chatStatus, "正在接收回答…");
+        if (type === "paragraph" || type === "delta") {
+          if (type === "delta" && !answer.textContent) setStatus(chatStatus, "正在接收回答…");
           const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
-          answer.append(document.createTextNode(text));
+          const fragment = type === "paragraph" ? "\n\n" : text;
+          reply += fragment;
+          appendReply(fragment);
           if (atBottom) answers.scrollTop = answers.scrollHeight;
         }
       });
-      lastCompletedReply = answer.textContent.trim();
+      lastCompletedReply = reply.trim();
       session.revision = saved.revision;
       session.title = saved.title;
       const selected = sessionSelect.selectedOptions[0];

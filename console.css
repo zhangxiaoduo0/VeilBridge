@@ -74,10 +74,12 @@ button:disabled, select:disabled { opacity: .65; cursor: default; }
 .chat-empty { place-self: center; margin: 1rem; max-width: 26ch; text-align: center; pointer-events: none; }
 .socket-messages:not(:empty) + .chat-empty { display: none; }
 .socket-messages article { display: grid; gap: .65rem; margin-bottom: 1rem; }
-.socket-messages p { box-sizing: border-box; max-width: min(88%, 60ch); margin: 0; padding: .7rem .9rem; border-radius: .75rem; color: #0f1b19; }
+.chat-user, .chat-reply { box-sizing: border-box; max-width: min(88%, 60ch); margin: 0; padding: .7rem .9rem; border-radius: .75rem; color: #0f1b19; }
 .chat-user { justify-self: end; background: #daf0e9; }
 .chat-reply { justify-self: start; background: #f6f8f7; }
 .chat-reply:empty { display: none; }
+.chat-reply > p { margin: 0; color: inherit; }
+.chat-reply > p + p { margin-top: .25rem; }
 .socket-composer { display: grid; gap: .55rem; border-top: 1px solid #d0ddd9; padding: .9rem; }
 .socket-composer textarea { min-height: 3rem; max-height: 25dvh; resize: vertical; }
 .socket-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .5rem; }

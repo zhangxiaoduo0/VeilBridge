@@ -187,6 +187,33 @@ func TestAgentRejectsTruncatedStream(t *testing.T) {
 	}
 }
 
+func TestAgentFinalAnswerFinishReasons(t *testing.T) {
+	for _, testcase := range []struct {
+		name, content, finishReason, wantError string
+	}{
+		{name: "done without finish reason", content: "分析完成。"},
+		{name: "empty answer", content: " \n", finishReason: "stop", wantError: "未返回正文"},
+		{name: "filtered answer", content: "部分回答", finishReason: "content_filter", wantError: "内容过滤"},
+		{name: "missing tool calls", content: "部分回答", finishReason: "tool_calls", wantError: "tool_calls"},
+	} {
+		t.Run(testcase.name, func(t *testing.T) {
+			gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(writer, `data: {"id":"final","choices":[{"index":0,"delta":{"content":%q},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", testcase.content, testcase.finishReason)
+			}))
+			defer gateway.Close()
+			err := runDiagnosticAgent(t.Context(), gateway.URL+"/v1", "fixture", "分析", nil, serverRecord{}, nil, func(string, string) error { return nil })
+			if testcase.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), testcase.wantError) {
+				t.Fatalf("expected %q, got %v", testcase.wantError, err)
+			}
+		})
+	}
+}
+
 func TestAgentChatStreamsErrorsAndProgress(t *testing.T) {
 	useEphemeralKey(t)
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -212,6 +239,85 @@ func TestAgentChatStreamsErrorsAndProgress(t *testing.T) {
 	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "question": "分析", "scope": "auto", "agent": true}))
 	if response.Code != http.StatusOK || !response.Flushed || calls != 4 || !strings.Contains(response.Body.String(), "正在通过 SSH 读取告警统计") || !strings.Contains(response.Body.String(), `"type":"error"`) || strings.Contains(response.Body.String(), "private error") {
 		t.Fatalf("unexpected agent stream: %d calls=%d body=%s", response.Code, calls, response.Body.String())
+	}
+}
+
+func TestAgentStreamsParagraphBetweenRounds(t *testing.T) {
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"先完成基础采集。\",\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer gateway.Close()
+	store := &configStore{path: filepath.Join(t.TempDir(), "settings.json")}
+	server := serverRecord{ID: strings.Repeat("b", 32), Address: "fixture.example", AccessMode: "read"}
+	if err := store.change(func(config *localConfig) error {
+		config.Servers = []serverRecord{server}
+		config.Model = modelConfig{Gateway: gateway.URL, Model: "fixture"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := liveChatHandler(store, func(context.Context, serverRecord, string) (string, error) {
+		return "fixture", nil
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "question": "分析", "scope": "auto", "agent": true}))
+	body := response.Body.String()
+	first := strings.Index(body, `"text":"先完成基础采集。"`)
+	separator := strings.Index(body, `"type":"paragraph"`)
+	last := strings.Index(body, `"text":"完成"`)
+	if response.Code != http.StatusOK || requests != 2 || first < 0 || separator <= first || last <= separator || strings.Count(body, `"type":"paragraph"`) != 1 {
+		t.Fatalf("unexpected paragraph stream: %d requests=%d body=%s", response.Code, requests, body)
+	}
+}
+
+func TestAgentParagraphMarkerSavesInConversation(t *testing.T) {
+	useEphemeralKey(t)
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"先完成基础采集。\"}}]}\n\n")
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer gateway.Close()
+	store := &configStore{path: filepath.Join(t.TempDir(), "settings.json")}
+	server := serverRecord{ID: strings.Repeat("d", 32), Address: "fixture.example", AccessMode: "read"}
+	if err := store.change(func(config *localConfig) error {
+		config.Servers = []serverRecord{server}
+		config.Model = modelConfig{Gateway: gateway.URL, Model: "fixture"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conversations := &conversationStore{config: store}
+	created := httptest.NewRecorder()
+	conversationsHandler(conversations).ServeHTTP(created, localAPIRequest(http.MethodPost, "/api/chat/conversations", map[string]any{"server_id": server.ID, "action": "create"}))
+	var session conversation
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &session) != nil {
+		t.Fatalf("create session: %d %s", created.Code, created.Body.String())
+	}
+	handler := liveChatHandler(store, func(context.Context, serverRecord, string) (string, error) {
+		return "fixture", nil
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "session_id": session.ID, "revision": session.Revision, "question": "分析", "scope": "auto", "agent": true}))
+	if response.Code != http.StatusOK || requests != 2 {
+		t.Fatalf("unexpected save response: %d requests=%d body=%s", response.Code, requests, response.Body.String())
+	}
+	saved, err := conversations.snapshot(server.ID, session.ID, session.Revision+1)
+	if err != nil || len(saved.Messages) != 2 || saved.Messages[1].Content != "先完成基础采集。\n\n完成" {
+		t.Fatalf("paragraph marker missing: %+v %v", saved.Messages, err)
 	}
 }
 

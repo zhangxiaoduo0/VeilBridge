@@ -194,14 +194,24 @@ func runDiagnosticAgent(ctx context.Context, gateway, model, question string, hi
 			if err := emit("status", "模型输出达到长度上限，正在根据已有证据重新总结…"); err != nil {
 				return err
 			}
+			if err := emit("paragraph", ""); err != nil {
+				return err
+			}
 			messages[0].Content += " 上一次回答或工具参数因长度上限被截断，没有执行；请根据已有数据简洁回答，必要时只请求少量工具。"
 			continue
 		}
 		if len(message.ToolCalls) == 0 {
-			if reason != "stop" || strings.TrimSpace(message.Content) == "" {
-				return errors.New("模型回答未完整结束，请重试")
+			switch reason {
+			case "", "stop":
+				if strings.TrimSpace(message.Content) == "" {
+					return errors.New("模型已结束，但未返回正文，请重试")
+				}
+				return nil
+			case "content_filter":
+				return errors.New("模型回复因内容过滤提前结束，请调整问题后重试")
+			default:
+				return fmt.Errorf("模型未完整生成回答（结束原因：%q），请重试", reason)
 			}
-			return nil
 		}
 		if reason != "tool_calls" {
 			return fmt.Errorf("模型返回工具调用时未正常结束（结束原因：%s）", reason)
@@ -258,6 +268,11 @@ func runDiagnosticAgent(ctx context.Context, gateway, model, question string, hi
 				}
 			}
 			messages = append(messages, agentMessage{Role: "tool", ToolCallID: call.ID, Content: result})
+		}
+		if len(assistant.ToolCalls) > 0 {
+			if err := emit("paragraph", ""); err != nil {
+				return err
+			}
 		}
 	}
 	return errors.New("Agent 已达到最大分析轮数")

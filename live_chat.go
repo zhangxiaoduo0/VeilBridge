@@ -168,12 +168,31 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			return nil
 		}
 		var answer strings.Builder
+		hasAnswer := false
+		lastWasParagraph := false
 		emit := func(kind, text string) error {
-			if kind == "delta" && input.Session != "" {
-				if answer.Len()+len(text) > 256<<10 {
-					return errors.New("回答过长，无法保存为一轮对话")
+			if kind == "paragraph" {
+				if !hasAnswer || lastWasParagraph {
+					return nil
 				}
-				answer.WriteString(text)
+				if input.Session != "" {
+					if answer.Len()+2 > 256<<10 {
+						return errors.New("回答过长，无法保存为一轮对话")
+					}
+					answer.WriteString("\n\n")
+				}
+				lastWasParagraph = true
+			} else if kind == "delta" {
+				if input.Session != "" {
+					if answer.Len()+len(text) > 256<<10 {
+						return errors.New("回答过长，无法保存为一轮对话")
+					}
+					answer.WriteString(text)
+				}
+				if strings.TrimSpace(text) != "" {
+					hasAnswer = true
+					lastWasParagraph = false
+				}
 			}
 			return writeEvent(map[string]any{"type": kind, "text": text})
 		}
