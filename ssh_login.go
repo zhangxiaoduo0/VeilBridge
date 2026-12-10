@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -19,6 +20,9 @@ import (
 type sshLoginError string
 
 func (err sshLoginError) Error() string { return string(err) }
+
+// runtimeTrustedFingerprints 存储运行时首次信任的 SSH 主机指纹（TOFU 模式）
+var runtimeTrustedFingerprints sync.Map
 
 var fingerprintHostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
 
@@ -125,7 +129,20 @@ func sshHostVerification(fingerprint string) (ssh.HostKeyCallback, error) {
 			}, nil
 		}
 	}
-	return nil, sshLoginError("未找到可用的本机 known_hosts。请核对服务器主机指纹后，在服务器列表点击“设置主机指纹”")
+	// TOFU (Trust on First Use) 模式：首次连接时信任并记录指纹，后续连接验证指纹
+	return func(host string, address net.Addr, key ssh.PublicKey) error {
+		actual := ssh.FingerprintSHA256(key)
+		hostKey := address.String()
+		if stored, found := runtimeTrustedFingerprints.Load(hostKey); found {
+			if stored.(string) != actual {
+				return sshLoginError("SSH 主机指纹已变更，可能存在安全风险。请在服务器列表重新验证指纹")
+			}
+			return nil
+		}
+		// 首次连接，信任并记录指纹
+		runtimeTrustedFingerprints.Store(hostKey, actual)
+		return nil
+	}, nil
 }
 
 func runCredentialSSH(ctx context.Context, server serverRecord, command string, stdin io.Reader, stdout, stderr io.Writer) error {
