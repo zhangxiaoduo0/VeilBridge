@@ -66,7 +66,7 @@ go build -trimpath -o dist/veilbridge .
 
 **构建安装包**：在 Windows 安装 [Inno Setup](https://jrsoftware.org/isinfo.php)，运行 `./build.ps1 -Installer`；若 `ISCC.exe` 不在 `PATH`，加 `-IsccPath 'C:\完整路径\ISCC.exe'`。输出为 `dist/VeilBridge-Setup.exe`。
 
-浏览器服务只监听回环接口。配置默认位于 Windows 的 `%APPDATA%\veilbridge\config.json`、macOS 的 `~/Library/Application Support/veilbridge/config.json`，或 Linux 的 `${XDG_CONFIG_HOME:-$HOME/.config}/veilbridge/config.json`。旧版如果通过工作目录下的 `veilbridge-config.json` 启动，可先停止服务，再用 `veilbridgectl open --config "原文件的绝对路径"` 继续使用；如需让开始菜单也沿用该配置，请备份后将原配置及同目录的 `conversations`、`evidence` 复制到默认位置（不要覆盖已有数据）。切换配置路径或通过 `--audit` 更换 Cover 审计日志都需要在启动时指定。旧的 `-mode`、`-config` 和 `-audit` 启动参数继续可用。
+浏览器服务只监听回环接口。配置默认位于 Windows 的 `%APPDATA%\veilbridge\config.json`、macOS 的 `~/Library/Application Support/veilbridge/config.json`，或 Linux 的 `${XDG_CONFIG_HOME:-$HOME/.config}/veilbridge/config.json`。旧版如果通过工作目录下的 `veilbridge-config.json` 启动，可先停止服务，再用 `veilbridgectl open --config "原文件的绝对路径"` 继续使用；如需让开始菜单也沿用该配置，请备份后将原配置及同目录的 `conversations`、`chat-runs`、`evidence` 复制到默认位置（不要覆盖已有数据）。切换配置路径或通过 `--audit` 更换 Cover 审计日志都需要在启动时指定。旧的 `-mode`、`-config` 和 `-audit` 启动参数继续可用。
 
 ## 配置 Magpie
 
@@ -115,14 +115,16 @@ VeilBridge 按架构上传到 `~/.veilbridge-helpers/helper-<服务器ID>`，校
 2. 添加后点击“测试 SSH”。测试只运行固定的 `printf` 连通性探测，不执行任意命令。
 3. 配置好 Magpie 后，点击服务器名称进入聊天窗口。
 4. 输入消息并按 Enter 发送，Shift+Enter 换行。默认开启 Agent 多轮诊断，不设固定工具调用次数上限；模型会持续分析和采集，直到生成最终回答、用户停止或请求超时。单轮请求最长 30 分钟。基础采集支持进程、资源和告警统计；部署随附助手后可组合服务、端口、磁盘、Docker、认证日志和 Fail2ban 数据。取消勾选可使用原有的单轮快照问答。
-5. 回答以 Markdown 实时显示，标题、表格和代码块分区；代码块标注语言，可单独复制代码。Agent 每次提问旁的「诊断进度」可展开查看实际分析轮次、简短公开进展、只读查询状态和耗时。进度只在当前页面展示，只有完成的答复写入会话记录。生成期间可点“停止”。
+5. 回答以 Markdown 实时显示，标题、表格和代码块分区；代码块标注语言，可单独复制代码。展开「诊断进度」后，每一轮都可以反复展开查看模型该轮的公开回复和查询状态；仅调用工具的轮次也会保留。完成的轮次以独立密文保存，刷新、切换会话或重启后可按需读取。停止或失败时标明未完成，保留已保存轮次；中途断开的未完成轮次可能没有留档。模型未返回的内容和私有思考不会生成或保存。
 6. 每台服务器可以新建、切换和删除会话；已保存的对话可在刷新页面或重启后恢复，同样用 Markdown 排版。上下文超过最近 4 轮或 40 KiB 时，较早对话经 Magpie 自动压缩成摘要，尽量保留最近两轮原文；原始记录不会因为摘要而删除。每个会话加密前的内容上限为 1 MiB，达到上限后需要新建会话。
 
 进程列表按 CPU 用量展示最多 60 项，包括 PID、父 PID、CPU、内存、状态和进程名。资源采集读取系统负载、内存与本地磁盘。主机概览包含两者。近期告警仅发出本机汇总的严重级别与类别计数。
 
 两种服务器权限的聊天使用同样的工具。Agent 不通过普通 SSH 执行模型命令；认证和主机查询分别在隔离环境中分析字段副本或 SSH 账户可读的文件。写操作仍须人工预览和确认。Magpie 渠道须支持 OpenAI Chat Completions 流式工具调用。固定告警统计不发送日志正文；查询结果会经 Magpie，应验证实际渠道对消息、工具参数和结果的脱敏。会话摘要和旧对话也经 Magpie 发送；摘要失败时保留原文并提示。
 
-可搜索服务器列表并移除登记信息。移除服务器不会删除远端日志、撤销 SSH 密钥或关闭服务器上的其他服务。聊天会话保存在本机配置目录的 `conversations` 子目录中，使用系统凭据库的数据密钥加密；删除会话会删除对应的本地密文文件。移除服务器不会自动删除其本地会话文件。
+复杂问题会引导模型记录核验目标，并把查询编号和实际成功、部分覆盖或失败的状态关联起来，最终答复需说明尚未核实的项目。实际内容仍由模型判断，请核对证据；模型可能不调用清单工具，应用不能保证分析结果一定正确。单次多轮诊断的上下文过长时，早期证据通过 Magpie 压缩，保留本次问题和最近工具结果；压缩失败会停止本次诊断并保留已完成轮次，不会冒充完整结果。
+
+可搜索服务器列表并移除登记信息。移除服务器不会删除远端日志、撤销 SSH 密钥或关闭服务器上的其他服务。聊天会话保存在本机配置目录的 `conversations` 子目录中，诊断轮次保存在 `chat-runs`，使用系统凭据库的数据密钥加密；删除会话会删除对应的本地会话和轮次密文。移除服务器不会自动删除其本地会话文件。旧会话仍可使用，升级前没有保存的轮次无法恢复。
 
 ## 服务器权限
 
@@ -136,7 +138,7 @@ VeilBridge 按架构上传到 `~/.veilbridge-helpers/helper-<服务器ID>`，校
 - 在服务器列表的 **黑名单配置** 中，每行可增加一个禁止的命令名，保存到本机加密配置，适用于所有执行服务器。内置规则不可关闭，拦截常见的删除、清空、磁盘格式化和关机等命令。预览和确认都会检查。黑名单是防误操作，不是任意 Shell 的安全边界，也不能保证远程脚本和命令的间接副作用。生产权限仍须由远端账户和 `sudoers` 约束。
 - 聊天模型不能通过普通 SSH 运行命令。对宿主机的修改只能在执行面板人工预览、核对目标和用户后确认。
 - 多行命令使用 shell 解析器识别语句（包括续行、管道和 heredoc），在同一个 SSH shell 中依次执行，并启用 `set -e`。语句返回非零退出码时停止，页面显示步骤和退出码；环境变量和工作目录在本次执行中保留。`|| true` 会将失败转为成功，管道默认以最后一个命令的退出码为准。单行命令行为不变。
-- 问答结束后不会额外调用模型整理命令。需要复用回答里的命令时，点击“从 AI 回复提取命令”，VeilBridge 会仅针对最近一条回答做一次按需总结，把可直接逐行执行的命令填入命令框；这一步可能多等 1–2 秒。
+- 执行页的“从 AI 回复提取命令”读取当前会话最近一次已保存的最终答复。点击时通过 Magpie 调用模型选择原文命令，支持代码块、行内代码与普通文本中的命令，可能需要额外等待。程序核对所选命令确实出现在答复中，并保持原文顺序、多行、变量和 heredoc。未找到命令时返回空结果并保留命令框内容。互斥方案分组供用户选择，填入执行框后由用户预览确认。Bash 语法检查仅验证语法，命令安全性和适用性仍需人工核对。
 
 ### 旧版 Bubblewrap 进阶诊断（可选）
 
@@ -176,12 +178,21 @@ VeilBridge 以固定参数执行远程 `journalctl`，读取当前 SSH 账户可
 
 ## 测试与开发
 
-修改配置、启动流程或聊天界面后，在重启前运行以下回归检查。用例使用合成数据和模拟网关，覆盖加密配置恢复、错误密钥不覆盖原文件、HTTPS 就绪与关闭、历史会话和聊天渲染；不连接已登记的 SSH 服务器。
+修改配置、启动流程或聊天界面后，在重启前运行以下回归检查。用例使用合成数据和模拟网关，覆盖加密配置恢复、HTTPS、会话与多轮恢复、目标及证据状态、Agent 失败后不回退旧答复、多行命令提取和浏览器交互；不连接已登记的 SSH 服务器。Windows 浏览器回归需要 Node.js 20+、默认安装路径的 Chrome，以及 `dist/chat-ui-browser-check/package` 下的 Playwright Core。首次准备依赖可运行：
+
+```powershell
+npm install --no-save --prefix dist/chat-ui-browser-check playwright-core@1.65.2
+Copy-Item -Recurse dist/chat-ui-browser-check/node_modules/playwright-core dist/chat-ui-browser-check/package
+```
+
+普通 `go vet` 在现有 `tls_trust_windows.go` 的 Windows 证书 API 处会报告两条 `unsafe.Pointer` 告警；以下额外运行一次关闭该项检查的版本，以验证其余检查项。关闭该检查不代表上述告警已修复。
 
 ```bash
 go test -count=1 ./...
 go vet ./...
+go vet -unsafeptr=false ./...
 node --check app.js
+node --check chat-ui.js
 ```
 
 Windows 可另外用原账户只读核对真实配置。此测试只输出恢复的主机和会话数量，不修改配置或发出远程请求：

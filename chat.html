@@ -60,6 +60,10 @@ df -h"></textarea>
           <button type="button" class="secondary" id="extract-commands" title="AI 回复完成后可提取其中的命令" disabled>从 AI 回复提取命令</button>
           <button type="button" id="prepare-operation">预览命令</button>
         </div>
+        <div id="extract-options" class="extract-options" hidden>
+          <label for="extract-group">选择要填入的方案</label>
+          <div class="exec-actions"><select id="extract-group"></select><button type="button" class="secondary" id="extract-apply">填入命令</button></div>
+        </div>
         <p class="form-status" id="exec-status" role="status"></p>
         <div class="operation-confirmation" id="operation-confirmation" hidden>
           <p id="operation-description"></p>

@@ -369,8 +369,9 @@ func applicationHandlerWithShutdown(auditPath string, config *configStore, colle
 	conversations := &conversationStore{config: config}
 	mux.HandleFunc("/api/chat/live", liveChatWithStore(conversations, collectLiveDiagnostics))
 	mux.HandleFunc("/api/chat/conversations", conversationsHandler(conversations))
+	mux.HandleFunc("/api/chat/rounds", chatRoundsHandler(conversations))
 	mux.HandleFunc("/api/chat/evidence/delete", evidenceHandler(conversations))
-	mux.HandleFunc("/api/chat/commands", commandExtractHandler(config))
+	mux.HandleFunc("/api/chat/commands", commandExtractHandler(conversations))
 	mux.HandleFunc("/api/command-blacklist", commandBlacklistHandler(config))
 	mux.HandleFunc("/api/servers/operation/prepare", prepareOperationHandler(config, operations))
 	mux.HandleFunc("/api/servers/operation/execute", executeOperationHandler(config, operations, executeOperation))

@@ -117,99 +117,141 @@ function createChatTrace() {
   const summary = details.querySelector(".chat-trace-meta");
   const steps = details.querySelector(".chat-trace-list");
   const started = performance.now();
-  let active;
-  let thinking;
+  let current;
+  let activeTool;
   let rounds = 0;
   let queries = 0;
-  const notes = new Set();
+  let restored = false;
   let state = "进行中";
+  const timer = window.setInterval(refresh, 1000);
 
   function refresh() {
-    const now = performance.now();
-    const label = `${state} · ${rounds} 轮 · ${queries} 次查询 · ${chatElapsed(now - started)}`;
+    const activity = restored ? "已保存记录" : `${queries} 次查询 · ${chatElapsed(performance.now() - started)}`;
+    const label = `${state} · ${rounds} 轮 · ${activity}`;
     if (summary.textContent !== label) summary.textContent = label;
-    if (active) active.time.textContent = chatElapsed(now - active.started);
   }
 
-  function finishStep(result) {
-    if (!active) return;
-    active.row.dataset.state = result;
-    active.mark.textContent = { done: "已返回", failed: "失败", stopped: "已停止" }[result];
-    active.time.textContent = chatElapsed(performance.now() - active.started);
-    active = null;
+  function setToolState(tool, result) {
+    tool.dataset.state = result;
+    tool.querySelector(".chat-trace-mark").textContent = {
+      running: "进行中", returned: "已返回", failed: "失败", partial: "部分返回", skipped: "未执行", stopped: "已停止",
+    }[result] || result;
   }
 
-  function appendStep(text, type = "running") {
-    const follow = steps.scrollHeight - steps.scrollTop - steps.clientHeight < 24;
-    const row = document.createElement("li");
+  function addTool(label, result = "running") {
+    if (!current) return null;
+    const tool = document.createElement("li");
     const mark = document.createElement("span");
-    const label = document.createElement("span");
+    const text = document.createElement("span");
     const time = document.createElement("span");
-    row.dataset.state = type;
     mark.className = "chat-trace-mark";
-    mark.textContent = type === "skipped" ? "未执行" : "进行中";
-    label.textContent = text;
     time.className = "chat-trace-time";
-    row.append(mark, label, time);
+    text.textContent = label;
+    tool.append(mark, text, time);
+    tool.dataset.started = String(performance.now());
+    current.tools.append(tool);
+    setToolState(tool, result);
+    queries++;
+    return tool;
+  }
+
+  function beginRound(number) {
+    const row = document.createElement("li");
+    const round = document.createElement("details");
+    const heading = document.createElement("summary");
+    const body = document.createElement("div");
+    const tools = document.createElement("ul");
+    round.className = "chat-round";
+    heading.textContent = `第 ${number} 轮 · 进行中`;
+    body.className = "chat-round-text chat-reply";
+    body.textContent = "本轮尚无公开文字回复。";
+    tools.className = "chat-round-tools";
+    round.append(heading, body, tools);
+    row.append(round);
     steps.append(row);
-    if (follow) steps.scrollTop = steps.scrollHeight;
-    if (type === "running") active = { row, mark, label, time, started: performance.now() };
+    current = { round, heading, body, tools, text: "", number, started: performance.now(), modelElapsed: null };
+    rounds++;
+  }
+
+  function finishRound(result = "done", final = false) {
+    if (!current) return;
+    const duration = current.modelElapsed ?? (performance.now() - current.started);
+    current.heading.textContent = `第 ${current.number} 轮 · ${{ done: "已返回", failed: "未完成", stopped: "已停止" }[result]} · ${chatElapsed(duration)}`;
+    if (final) current.body.textContent = "本轮为最终答复，完整内容见下方。";
+    else if (current.text) renderChatReply(current.body, current.text);
+    else current.body.textContent = "本轮未返回公开文字。";
+    if (activeTool) setToolState(activeTool, result === "done" ? "returned" : result);
+    activeTool = null;
+  }
+
+  function restorePlaceholder(number, loader) {
+    restored = true;
+    beginRound(number);
+    current.heading.textContent = `第 ${number} 轮 · 点击查看`;
+    current.body.textContent = "加载中…";
+    const target = current;
+    target.round.dataset.restored = "true";
+    let loaded = false;
+    target.round.addEventListener("toggle", async () => {
+      if (!target.round.open || loaded) return;
+      loaded = true;
+      try {
+        const data = await loader();
+        if (data.final) target.body.textContent = "本轮为最终答复，完整内容见下方。";
+        else if (data.text) renderChatReply(target.body, data.text);
+        else target.body.textContent = "本轮未返回公开文字。";
+        for (const tool of data.tools || []) {
+          const row = document.createElement("li");
+          const mark = document.createElement("span");
+          const label = document.createElement("span");
+          const time = document.createElement("span");
+          mark.className = "chat-trace-mark";
+          time.className = "chat-trace-time";
+          time.textContent = chatElapsed(tool.duration_ms || 0);
+          label.textContent = tool.label;
+          row.append(mark, label, time);
+          setToolState(row, tool.status);
+          target.tools.append(row);
+        }
+        target.heading.textContent = `第 ${number} 轮 · 已返回 · ${chatElapsed(data.duration_ms || 0)}`;
+      } catch (error) {
+        target.body.textContent = `无法读取本轮：${error.message}。收起后可重试。`;
+        loaded = false;
+      }
+    });
   }
 
   refresh();
-  const timer = window.setInterval(refresh, 1000);
   return {
     element: details,
     receive(type, text) {
-      if (type === "thinking") {
-        if (text === "…" && thinking) {
-          thinking.open = false;
-          thinking = null;
-          return;
-        }
-        if (!thinking) {
-          const heading = document.createElement("summary");
-          heading.textContent = "思考过程";
-          thinking = document.createElement("details");
-          thinking.className = "chat-thinking";
-          thinking.append(heading);
-          steps.after(thinking);
-        }
-        const chunk = document.createElement("p");
-        chunk.textContent = text;
-        thinking.append(chunk);
-        return;
-      }
-      if (type === "draft_reset" && active && text && !notes.has(text)) {
-        const note = document.createElement("details");
-        const heading = document.createElement("summary");
-        const content = document.createElement("p");
-        note.className = "chat-trace-note";
-        heading.textContent = "进展摘要";
-        content.textContent = text;
-        note.append(heading, content);
-        steps.append(note);
-        notes.add(text);
-      } else if (type === "round" || type === "tool_start") {
-        finishStep("done");
-        if (type === "round") rounds++;
-        else queries++;
-        appendStep(text);
-      } else if (type === "tool_done" || type === "tool_failed") {
-        finishStep(type === "tool_done" ? "done" : "failed");
+      if (type === "round") {
+        finishRound();
+        beginRound(rounds + 1);
+      } else if (type === "draft" && current) {
+        current.text += text;
+        renderChatReply(current.body, current.text, false);
+      } else if (type === "draft_reset") {
+        if (current) current.modelElapsed = performance.now() - current.started;
+        finishRound();
+      } else if (type === "delta" && current) {
+        finishRound("done", true);
+      } else if (type === "tool_start") {
+        activeTool = addTool(text);
+      } else if (["tool_done", "tool_failed", "tool_partial"].includes(type) && activeTool) {
+        setToolState(activeTool, { tool_done: "returned", tool_failed: "failed", tool_partial: "partial" }[type]);
+        activeTool.querySelector(".chat-trace-time").textContent = chatElapsed(performance.now() - Number(activeTool.dataset.started));
+        activeTool = null;
       } else if (type === "tool_skipped") {
-        finishStep("done");
-        appendStep(text, "skipped");
-      } else {
-        return;
+        addTool(text, "skipped");
       }
       refresh();
     },
+    restorePlaceholder,
     finish(result) {
       window.clearInterval(timer);
-      if (thinking) thinking.open = false;
-      state = { done: "已完成", failed: "未完成", stopped: "已停止" }[result];
-      finishStep(result);
+      state = { done: "已完成", failed: "未完成", stopped: "已停止", interrupted: "已中断", running: "进行中" }[result] || result;
+      if (result !== "done" && current?.round.dataset.restored !== "true") finishRound(result === "stopped" ? "stopped" : "failed");
       refresh();
     },
   };

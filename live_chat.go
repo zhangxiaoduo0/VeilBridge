@@ -94,7 +94,7 @@ func (stream *publicChatStream) writeLegacy(text string) error {
 				stream.pending = stream.pending[max(0, len(stream.pending)-len(endTag)+1):]
 				return nil
 			}
-		stream.pending, stream.thinking = rest, false
+			stream.pending, stream.thinking = rest, false
 		}
 		if start := strings.Index(stream.pending, beginTag); start >= 0 {
 			if err := stream.emit(stream.pending[:start]); err != nil {
@@ -279,6 +279,16 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			http.Error(writer, "当前连接无法传输流式回答", http.StatusInternalServerError)
 			return
 		}
+		question := strings.TrimSpace(input.Question)
+		var recorder *roundRecorder
+		if input.Agent && input.Session != "" {
+			recorder, err = store.startRun(session, question)
+			if err != nil {
+				writeConversationError(writer, request, err)
+				return
+			}
+			defer func() { _ = recorder.finish("interrupted", 0) }()
+		}
 		writer.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 		encoder := json.NewEncoder(writer)
 		writeEvent := func(event map[string]any) error {
@@ -290,6 +300,11 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 		}
 		var answer strings.Builder
 		emit := func(kind, text string) error {
+			if recorder != nil {
+				if err := recorder.receive(kind, text); err != nil {
+					return errors.New("无法加密保存诊断轮次，请检查本地存储")
+				}
+			}
 			if kind == "delta" && input.Session != "" {
 				if answer.Len()+len(text) > 256<<10 {
 					return errors.New("回答过长，无法保存为一轮对话")
@@ -299,7 +314,6 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			return writeEvent(map[string]any{"type": kind, "text": text})
 		}
 		ctx := request.Context()
-		question := strings.TrimSpace(input.Question)
 		if input.Session != "" {
 			end := session.compressionEnd()
 			if end > session.Summarized {
@@ -328,12 +342,32 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 					_ = emit("error", "模型未返回有效回答，请重试")
 					return
 				}
-				if err := store.saveTurn(&session, question, answer.String()); err != nil {
-					_ = emit("error", conversationError(err))
+				if recorder != nil {
+					if err := recorder.commitFinal(); err != nil {
+						_ = emit("error", "无法加密保存诊断轮次，请检查本地存储")
+						return
+					}
+				}
+				var saveErr error
+				if recorder != nil {
+					saveErr = store.saveAgentTurn(&session, question, answer.String(), recorder)
+				} else {
+					saveErr = store.saveTurn(&session, question, answer.String())
+				}
+				if saveErr != nil {
+					message := conversationError(saveErr)
+					if recorder != nil && recorder.answerSaved {
+						message = "最终答复已保存，但诊断记录状态未能更新；刷新后可恢复"
+					}
+					_ = emit("error", message)
 					return
 				}
 				event["revision"] = session.Revision
 				event["title"] = session.Title
+				event["reply_id"] = len(session.Messages) / 2
+				if recorder != nil {
+					event["run_id"] = recorder.run.ID
+				}
 			}
 			_ = writeEvent(event)
 		}
@@ -353,6 +387,16 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 				}
 			}
 			if err := runDiagnosticAgent(ctx, gateway, settings.Model.Model, question, history, server, collect, emit, archive); err != nil {
+				if recorder != nil {
+					status := "failed"
+					if ctx.Err() != nil {
+						status = "stopped"
+					}
+					if saveErr := recorder.finish(status, 0); saveErr != nil {
+						_ = emit("error", "无法加密保存已完成的诊断轮次")
+						return
+					}
+				}
 				_ = emit("error", err.Error())
 				return
 			}
@@ -387,52 +431,6 @@ func liveChatWithStore(store *conversationStore, collect func(context.Context, s
 			return
 		}
 		finish()
-	}
-}
-
-func commandExtractHandler(config *configStore) http.HandlerFunc {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPost {
-			writer.Header().Set("Allow", "POST")
-			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if !validAPIRequest(writer, request, true) {
-			return
-		}
-		var input struct {
-			ServerID string `json:"server_id"`
-			Reply    string `json:"reply"`
-		}
-		if err := decodeAPIJSON(writer, request, &input); err != nil ||
-			!serverIDPattern.MatchString(input.ServerID) || strings.TrimSpace(input.Reply) == "" ||
-			len([]rune(input.Reply)) > 16000 {
-			http.Error(writer, "回复内容无效或超出长度限制", http.StatusBadRequest)
-			return
-		}
-		settings, err := config.load()
-		if err != nil {
-			http.Error(writer, "无法读取本地配置", http.StatusInternalServerError)
-			return
-		}
-		if _, exists := settings.server(input.ServerID); !exists {
-			http.NotFound(writer, request)
-			return
-		}
-		gateway, err := validateMagpieGateway(settings.Model.Gateway)
-		if err != nil || !validModelID(settings.Model.Model) {
-			http.Error(writer, "请先保存 Magpie 网关和模型设置", http.StatusBadRequest)
-			return
-		}
-		commands, err := summarizeCommands(request.Context(), gateway, settings.Model.Model, input.Reply)
-		if err != nil {
-			http.Error(writer, "命令提取失败，请稍后重试", http.StatusBadGateway)
-			return
-		}
-		if commands == nil {
-			commands = []string{}
-		}
-		writeJSON(writer, http.StatusOK, map[string][]string{"commands": commands})
 	}
 }
 
@@ -513,36 +511,4 @@ func streamMagpieChat(ctx context.Context, gateway, model string, messages []cha
 		}
 	}
 	return errors.New("Magpie 回答中断或超出大小限制")
-}
-
-// summarizeCommands 让模型从回答中总结可执行命令，仅用于命令提取
-func summarizeCommands(ctx context.Context, gateway, model, reply string) ([]string, error) {
-	summaryMessages := []chatMessage{
-		{Role: "system", Content: "你是命令提取器。只输出上一条 AI 回复中真实出现、且适合复制到 Linux shell 逐行执行的命令。每行一条，不要编号，不要解释，不要 Markdown，不要输出快照数据或普通句子。若没有命令则输出空内容。"},
-		{Role: "user", Content: "AI 回复：\n" + reply},
-	}
-	var output strings.Builder
-	err := streamMagpieChat(ctx, gateway, model, summaryMessages, func(text string) error {
-		output.WriteString(text)
-		return nil
-	}, nil)
-	if err != nil {
-		return nil, err
-	}
-	var commands []string
-	seen := make(map[string]bool)
-	for _, raw := range strings.Split(output.String(), "\n") {
-		line := strings.TrimSpace(raw)
-		line = strings.TrimPrefix(line, "$ ")
-		line = strings.TrimPrefix(line, "# ")
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.ContainsFunc(line, func(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }) {
-			continue
-		}
-		if !seen[line] {
-			commands = append(commands, line)
-			seen[line] = true
-		}
-	}
-	return commands, nil
 }

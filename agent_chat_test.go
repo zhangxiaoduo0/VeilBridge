@@ -32,12 +32,12 @@ func TestAgentMultipleRoundsAndScopeIsolation(t *testing.T) {
 		case 1:
 			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 		case 2:
-			if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || body.Messages[3].Content != "synthetic-resource" {
+			if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || !strings.Contains(body.Messages[3].Content, "synthetic-resource") {
 				t.Error("missing first tool result")
 			}
 			fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call2\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"processes\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 		case 3:
-			if len(body.Messages) != 6 || body.Messages[5].Content != "synthetic-process" {
+			if len(body.Messages) != 6 || !strings.Contains(body.Messages[5].Content, "synthetic-process") {
 				t.Error("missing second tool result")
 			}
 			fmt.Fprint(writer, "data: {\"id\":\"r3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"分析完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -210,7 +210,7 @@ func TestAgentRetriesInvalidScopeArgumentsWithoutExecutingThem(t *testing.T) {
 			}
 			fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"good\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 		case 3:
-			if len(body.Messages) != 6 || body.Messages[5].ToolCallID != "good" || body.Messages[5].Content != "fixture" {
+			if len(body.Messages) != 6 || body.Messages[5].ToolCallID != "good" || !strings.Contains(body.Messages[5].Content, "fixture") {
 				t.Errorf("corrected tool result was not returned: %+v", body.Messages)
 			}
 			fmt.Fprint(writer, "data: {\"id\":\"r3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -414,7 +414,7 @@ func TestAgentRejectsArbitraryCommandsAndContinuesValidCalls(t *testing.T) {
 			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"bad","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"touch /tmp/test\"}"}},{"index":1,"id":"good","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"resources\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
 			return
 		}
-		if requests != 2 || len(body.Messages) != 5 || body.Messages[3].ToolCallID != "bad" || !strings.Contains(body.Messages[3].Content, "未执行") || body.Messages[4].ToolCallID != "good" || body.Messages[4].Content != "fixture" {
+		if requests != 2 || len(body.Messages) != 5 || body.Messages[3].ToolCallID != "bad" || !strings.Contains(body.Messages[3].Content, "未执行") || body.Messages[4].ToolCallID != "good" || !strings.Contains(body.Messages[4].Content, "fixture") {
 			t.Errorf("incorrect results for mixed tool calls: %+v", body.Messages)
 		}
 		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")

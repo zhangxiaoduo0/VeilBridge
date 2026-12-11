@@ -222,7 +222,7 @@ func TestAgentEvidenceQueryAndLiveStateThroughRestrictedSSH(t *testing.T) {
 			fmt.Fprintf(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"query","type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", sandboxQueryToolName, args)
 			return
 		}
-		if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || body.Messages[3].Content != evidence {
+		if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || !strings.Contains(body.Messages[3].Content, evidence) {
 			t.Errorf("unexpected gateway messages: %+v", body.Messages)
 		}
 		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"上游连接被拒绝\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")

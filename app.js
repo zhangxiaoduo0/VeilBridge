@@ -434,6 +434,9 @@ function setupChat(page) {
   const confirmAction = document.querySelector("#operation-confirm");
   const cancelAction = document.querySelector("#operation-cancel");
   const extractCommands = document.querySelector("#extract-commands");
+  const extractOptions = document.querySelector("#extract-options");
+  const extractGroup = document.querySelector("#extract-group");
+  const extractApply = document.querySelector("#extract-apply");
   const sessionSelect = document.querySelector("#session-select");
   const sessionNew = document.querySelector("#session-new");
   const sessionDelete = document.querySelector("#session-delete");
@@ -444,8 +447,9 @@ function setupChat(page) {
   let pendingOperation = null;
   let session = null;
   let sessionsBusy = false;
-  let lastCompletedReply = "";
+  let lastCompletedReply = null;
   let extractingCommands = false;
+  let extractedGroups = [];
   answers.addEventListener("click", copyChatCode);
   answers.addEventListener("click", loadChatImage);
 
@@ -461,6 +465,8 @@ function setupChat(page) {
       prepareAction.disabled = operating || Boolean(pendingOperation) || extractingCommands || !execCommandInput.value.trim();
       execCommandInput.disabled = operating || Boolean(pendingOperation) || extractingCommands;
       extractCommands.disabled = operating || Boolean(pendingOperation) || Boolean(activeChat) || extractingCommands || !lastCompletedReply;
+      extractCommands.title = lastCompletedReply ? "从本会话最新已保存的最终答复提取" : "当前提问尚无已保存的最终答复";
+      if (extractApply) extractApply.disabled = operating || Boolean(pendingOperation) || Boolean(activeChat) || extractingCommands || !extractedGroups.length;
     }
     if (confirmation) confirmation.hidden = !pendingOperation;
   }
@@ -477,15 +483,54 @@ function setupChat(page) {
     if (!sessionSelect.value && list.length) sessionSelect.value = list[0].id;
   }
 
+  function clearExtractOptions() {
+    extractedGroups = [];
+    if (extractOptions) extractOptions.hidden = true;
+    extractGroup?.replaceChildren();
+  }
+
+  async function restoreTrace(run, target) {
+    const query = { server_id: page.dataset.serverId, session_id: run.session_id, run_id: run.id };
+    try {
+      const numbers = await callAPI(`/api/chat/rounds?${new URLSearchParams(query)}`);
+      for (const number of numbers) target.restorePlaceholder(number, () => callAPI(`/api/chat/rounds?${new URLSearchParams({ ...query, round: number })}`));
+      target.finish({ completed: "done", failed: "failed", stopped: "stopped", interrupted: "interrupted", running: "running" }[run.status] || "failed");
+    } catch (error) {
+      target.finish("failed");
+      setStatus(chatStatus, `无法恢复诊断轮次：${error.message}`, true);
+    }
+  }
+
   function renderSession() {
     answers.replaceChildren();
-    lastCompletedReply = "";
+    lastCompletedReply = null;
+    clearExtractOptions();
     const url = new URL(window.location.href);
     if (session) url.searchParams.set("session", session.id);
     else url.searchParams.delete("session");
     window.history.replaceState(window.history.state, "", url);
     if (!session) return;
+    const runs = session.runs || [];
+    const appendTrace = (article, run) => {
+      const trace = createChatTrace();
+      article.append(trace.element);
+      restoreTrace(run, trace);
+    };
+    const appendIncomplete = (run) => {
+      const article = document.createElement("article");
+      const prompt = document.createElement("p");
+      const incomplete = document.createElement("p");
+      prompt.className = "message-text chat-user";
+      prompt.textContent = run.question;
+      incomplete.className = "chat-run-incomplete";
+      incomplete.textContent = "本次回答未完成，已保存的诊断轮次可展开查看。";
+      article.append(prompt);
+      appendTrace(article, run);
+      article.append(incomplete);
+      answers.append(article);
+    };
     for (let index = 0; index + 1 < session.messages.length; index += 2) {
+      for (const interrupted of runs.filter((entry) => entry.status !== "completed" && entry.base_revision === index / 2)) appendIncomplete(interrupted);
       const article = document.createElement("article");
       const prompt = document.createElement("p");
       const answer = document.createElement("div");
@@ -494,9 +539,17 @@ function setupChat(page) {
       answer.className = "chat-reply";
       const reply = session.messages[index + 1].content;
       renderChatReply(answer, reply);
-      article.append(prompt, answer);
+      article.append(prompt);
+      const replyID = index / 2 + 1;
+      const run = runs.find((entry) => entry.status === "completed" && entry.reply_id === replyID);
+      if (run) appendTrace(article, run);
+      article.append(answer);
       answers.append(article);
-      lastCompletedReply = reply.trim();
+      lastCompletedReply = { sessionID: session.id, revision: session.revision, replyID };
+    }
+    for (const run of runs.filter((entry) => entry.status !== "completed" && entry.base_revision >= session.revision)) {
+      appendIncomplete(run);
+      lastCompletedReply = null;
     }
     answers.scrollTop = answers.scrollHeight;
   }
@@ -655,20 +708,25 @@ function setupChat(page) {
   }
   extractCommands?.addEventListener("click", async () => {
     if (extractCommands.disabled) return;
-    const reply = lastCompletedReply;
+    const source = lastCompletedReply;
     extractingCommands = true;
+    clearExtractOptions();
     updateControls();
     extractCommands.textContent = "正在提取…";
     setStatus(execStatus, "正在让模型整理回复中的可执行命令…");
     try {
-      const result = await callAPI("/api/chat/commands", "POST", { server_id: page.dataset.serverId, reply });
-      if (!result.commands.length) {
+      const result = await callAPI("/api/chat/commands", "POST", { server_id: page.dataset.serverId, session_id: source.sessionID, revision: source.revision, reply_id: source.replyID });
+      if (!result.groups.length) {
         setStatus(execStatus, "最近的 AI 回复中没有可执行命令。", true);
         return;
       }
-      execCommandInput.value = result.commands.join("\n");
-      updateControls();
-      setStatus(execStatus, `已提取 ${result.commands.length} 条命令，请核对后执行。`);
+      extractedGroups = result.groups;
+      if (result.groups.length === 1) applyExtractedGroup(0);
+      else {
+        extractGroup.replaceChildren(...result.groups.map((group, index) => new Option(group.label, String(index))));
+        extractOptions.hidden = false;
+        setStatus(execStatus, "最终答复包含多个候选方案，请选择后填入；不会自动执行。");
+      }
     } catch (error) {
       setStatus(execStatus, error.message, true);
     } finally {
@@ -677,6 +735,15 @@ function setupChat(page) {
       updateControls();
     }
   });
+  function applyExtractedGroup(index) {
+    const group = extractedGroups[index];
+    if (!group) return;
+    if (execCommandInput.value.trim() && execCommandInput.value !== group.script && !window.confirm("执行框已有命令，是否替换为所选方案？")) return;
+    execCommandInput.value = group.script;
+    setStatus(execStatus, `已从最终答复提取「${group.label}」，请预览并确认。`);
+    updateControls();
+  }
+  extractApply?.addEventListener("click", () => applyExtractedGroup(Number(extractGroup.value)));
   prepareAction?.addEventListener("click", prepareSelectedOperation);
   clearOutput?.addEventListener("click", () => {
     execOutput.textContent = "";
@@ -737,6 +804,8 @@ function setupChat(page) {
     answers.append(article);
     answers.scrollTop = answers.scrollHeight;
     activeChat = new AbortController();
+    lastCompletedReply = null;
+    clearExtractOptions();
     question.value = "";
     updateControls();
     setStatus(chatStatus, "正在准备会话上下文…");
@@ -783,8 +852,8 @@ function setupChat(page) {
       });
       paintReply("complete");
       trace?.finish("done");
-      lastCompletedReply = reply.trim();
       session.revision = saved.revision;
+      lastCompletedReply = { sessionID: session.id, revision: saved.revision, replyID: saved.reply_id };
       session.title = saved.title;
       const selected = sessionSelect.selectedOptions[0];
       selected.textContent = session.title;

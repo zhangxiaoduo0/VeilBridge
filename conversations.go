@@ -22,11 +22,13 @@ type conversation struct {
 	Summary    string        `json:"summary,omitempty"`
 	Summarized int           `json:"summarized"`
 	Revision   int           `json:"revision"`
+	Runs       []chatRun     `json:"runs,omitempty"`
 }
 
 type conversationStore struct {
-	mu     sync.Mutex
-	config *configStore
+	mu         sync.Mutex
+	config     *configStore
+	activeRuns map[string]chatRun
 }
 
 var errConversationConflict = errors.New("会话已在其他页面更新，请刷新后重试")
@@ -170,6 +172,19 @@ func (store *conversationStore) snapshot(serverID, id string, revision int) (con
 	return store.checkRevision(serverID, id, revision)
 }
 
+func reconcileChatRuns(session conversation, runs []chatRun) {
+	for index := range runs {
+		run := &runs[index]
+		if run.Status == "saving" && run.ReplyID > 0 && run.ReplyID <= len(session.Messages)/2 &&
+			session.Revision == run.BaseRevision+1 && run.ReplyID == len(session.Messages)/2 &&
+			session.Messages[2*(run.ReplyID-1)].Content == run.Question {
+			run.Status = "completed"
+		} else if run.Status == "saving" {
+			run.Status = "interrupted"
+		}
+	}
+}
+
 func (store *conversationStore) saveTurn(session *conversation, question, answer string) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -290,6 +305,12 @@ func conversationsHandler(store *conversationStore) http.HandlerFunc {
 				writeConversationError(writer, request, err)
 				return
 			}
+			session.Runs, err = store.listRuns(input.ServerID, input.ID)
+			if err != nil {
+				http.Error(writer, "无法读取诊断记录", 500)
+				return
+			}
+			reconcileChatRuns(session, session.Runs)
 			writeJSON(writer, 200, session)
 			return
 		}
@@ -299,6 +320,10 @@ func conversationsHandler(store *conversationStore) http.HandlerFunc {
 		}
 		if _, err := store.checkRevision(input.ServerID, input.ID, input.Revision); err != nil {
 			writeConversationError(writer, request, err)
+			return
+		}
+		if err := store.deleteRuns(input.ServerID, input.ID); err != nil {
+			http.Error(writer, "无法删除诊断记录", 500)
 			return
 		}
 		if err := os.Remove(store.path(input.ServerID, input.ID)); err != nil {
