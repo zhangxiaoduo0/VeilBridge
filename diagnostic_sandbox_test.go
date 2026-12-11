@@ -50,7 +50,11 @@ func TestAgentSandboxDiagnosticPermission(t *testing.T) {
 				fmt.Fprintf(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"probe","type":"function","function":{"name":"read_host_diagnostics","arguments":%q}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", fixture.args)
 				return
 			}
-			if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || body.Messages[3].Content != `{"version":1,"id":"ubuntu","version_id":"24.04"}` {
+			expected := `{"version":1,"id":"ubuntu","version_id":"24.04"}`
+			if !fixture.allowed {
+				expected = "该工具调用未执行"
+			}
+			if len(body.Messages) != 4 || body.Messages[3].Role != "tool" || !strings.Contains(body.Messages[3].Content, expected) {
 				t.Error("structured result did not pass through the Magpie request")
 			}
 			fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Ubuntu\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -64,7 +68,7 @@ func TestAgentSandboxDiagnosticPermission(t *testing.T) {
 			return `{"version":1,"id":"ubuntu","version_id":"24.04"}`, nil
 		}, func(string, string) error { return nil })
 		gateway.Close()
-		if (err == nil) != fixture.allowed || (calls == 1) != fixture.allowed {
+		if err != nil || (calls == 1) != fixture.allowed {
 			t.Errorf("mode %s, configured %t, args %s: %d collections, error %v", fixture.mode, fixture.configured, fixture.args, calls, err)
 		}
 	}

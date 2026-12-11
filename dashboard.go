@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-//go:embed dashboard.html manager.html servers.html chat.html console.css dialogs.css app.js
+//go:embed dashboard.html manager.html servers.html chat.html console.css dialogs.css app.js chat-ui.js web-assets/*.js web-assets/*.css web-assets/*-LICENSE.txt
 var assets embed.FS
 
 var dashboards = template.Must(template.ParseFS(assets, "dashboard.html", "manager.html"))
@@ -79,7 +79,7 @@ func consoleHandler(port, page string, view func(*http.Request) (any, int)) http
 
 		writer.Header().Set("Cache-Control", "no-store")
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
-		writer.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		writer.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		if request.URL.Path == "/console.css" {
 			stylesheet, _ := assets.ReadFile("console.css")
 			writer.Header().Set("Content-Type", "text/css; charset=utf-8")

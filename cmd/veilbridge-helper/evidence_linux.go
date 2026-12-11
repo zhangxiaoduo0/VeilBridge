@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -27,6 +28,7 @@ import (
 )
 
 const maxAuthEvidence = hosthelper.MaxEvidence
+const inotifyInitAMD64 = 253
 
 type authEvidenceManifest struct {
 	CollectedAt time.Time `json:"collected_at"`
@@ -195,6 +197,9 @@ func authLogName(root, name string) bool {
 	if name == root {
 		return true
 	}
+	if !strings.HasPrefix(name, root) {
+		return false
+	}
 	suffix := strings.TrimSuffix(strings.TrimPrefix(name, root), ".gz")
 	if len(suffix) < 2 || (suffix[0] != '.' && suffix[0] != '-') {
 		return false
@@ -272,55 +277,75 @@ func executeEvidenceQuery(parent context.Context, evidence []byte, manifest auth
 }
 
 func runEvidenceSandbox(parent context.Context, bwrap string, evidence []byte, manifest authEvidenceManifest, script string) (string, int, bool, error) {
-	filter, err := seccompFilter()
-	if err != nil {
-		return "", 0, false, errors.New("无法创建隔离策略")
-	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
 		return "", 0, false, errors.New("无法创建证据清单")
 	}
-	openData := func(name string, data []byte) (*os.File, error) {
-		fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
-		if err != nil {
-			return nil, err
-		}
-		file := os.NewFile(uintptr(fd), name)
-		if _, err := file.Write(data); err != nil {
-			_ = file.Close()
-			return nil, err
-		}
-		_, err = file.Seek(0, io.SeekStart)
-		if err != nil {
-			_ = file.Close()
-		}
-		return file, err
-	}
-	files := make([]*os.File, 0, 3)
+	files := make([]*os.File, 0, 2)
 	defer func() {
 		for _, file := range files {
 			_ = file.Close()
 		}
 	}()
-	for index, data := range [][]byte{filter, evidence, manifestJSON} {
-		file, err := openData(fmt.Sprintf("veilbridge-%d", index), data)
+	for index, data := range [][]byte{evidence, manifestJSON} {
+		file, err := queryData(fmt.Sprintf("veilbridge-evidence-%d", index), data)
 		if err != nil {
 			return "", 0, false, errors.New("内存证据不可用；未退回普通 SSH")
 		}
 		files = append(files, file)
 	}
-	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
-	defer cancel()
-	args := []string{"--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LC_ALL", "C", "--setenv", "TMPDIR", "/tmp", "--setenv", "HOME", "/tmp",
+	args := []string{"--setenv", "TMPDIR", "/tmp", "--setenv", "HOME", "/tmp",
 		"--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
 		"--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
 		"--dir", "/evidence", "--ro-bind-data", "4", "/evidence/ssh_auth.tsv", "--ro-bind-data", "5", "/evidence/manifest.json",
-		"--dev", "/dev", "--size", "8388608", "--tmpfs", "/tmp", "--remount-ro", "/", "--chdir", "/evidence", "--seccomp", "3",
-		"--", "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", `ulimit -c 0 -f 8192 -t 5 -v 262144 -n 64 -u 256 || exit; printf 'VEILBRIDGE_QUERY_READY\n'; exec /bin/bash --noprofile --norc -o pipefail -s`}
+		"--dev", "/dev", "--size", "8388608", "--tmpfs", "/tmp", "--remount-ro", "/", "--chdir", "/evidence"}
+	return runQuerySandbox(parent, bwrap, 12*time.Second, script, args, queryShellArgs("5"), files...)
+}
+
+func queryData(name string, data []byte) (*os.File, error) {
+	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func queryShellArgs(cpuSeconds string) []string {
+	const startup = `ulimit -c 0 -f 8192 -t "$1" -v 262144 -n 64 -u 256 || exit; printf 'VEILBRIDGE_QUERY_READY_%s\n' "$2"; exec /bin/bash --noprofile --norc -o pipefail -s`
+	return []string{"/bin/bash", "--noprofile", "--norc", "-c", startup, "veilbridge-query", cpuSeconds}
+}
+
+func runQuerySandbox(parent context.Context, bwrap string, timeout time.Duration, script string, mounts, program []string, files ...*os.File) (string, int, bool, error) {
+	filter, err := seccompFilter()
+	if err != nil {
+		return "", 0, false, errors.New("无法创建隔离策略")
+	}
+	policy, err := queryData("veilbridge-seccomp", filter)
+	if err != nil {
+		return "", 0, false, errors.New("无法加载隔离策略")
+	}
+	defer policy.Close()
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	args := []string{"--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LC_ALL", "C"}
+	args = append(args, mounts...)
+	args = append(args, "--seccomp", "3", "--")
+	args = append(args, program...)
+	nonce := rand.Text()
+	args = append(args, nonce)
 	command := exec.CommandContext(ctx, bwrap, args...)
 	command.WaitDelay = time.Second
-	command.ExtraFiles = files
+	command.ExtraFiles = append([]*os.File{policy}, files...)
 	command.Stdin = strings.NewReader(script + "\n")
 	command.Env = []string{"PATH=/usr/bin:/usr/sbin:/bin:/sbin", "LC_ALL=C"}
 	var output boundedOutput
@@ -330,23 +355,28 @@ func runEvidenceSandbox(parent context.Context, bwrap string, evidence []byte, m
 		return "", 0, output.truncated, errors.New("隔离查询超时；未退回普通 SSH")
 	}
 	code := 0
+	endedEarly := false
 	if err != nil {
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
+		switch {
+		case errors.As(err, &exit):
+			code = exit.ExitCode()
+		case output.truncated, errors.Is(err, exec.ErrWaitDelay):
+			endedEarly = true
+		default:
 			return "", 0, output.truncated, errors.New("无法启动 Bubblewrap；未退回普通 SSH")
 		}
-		code = exit.ExitCode()
 	}
-	result, started := strings.CutPrefix(output.buffer.String(), "VEILBRIDGE_QUERY_READY\n")
+	result, started := strings.CutPrefix(output.buffer.String(), "VEILBRIDGE_QUERY_READY_"+nonce+"\n")
 	if !started {
-		return "", 0, false, errors.New("Bubblewrap 无法启用隔离；请检查版本、用户命名空间和系统策略。未执行脚本")
+		return "", 0, false, errors.New("未通过隔离启动检查，请检查 Bubblewrap 版本、用户命名空间和系统策略")
 	}
 	return strings.TrimSpace(strings.Map(func(char rune) rune {
 		if char == '\n' || char == '\t' || !unicode.IsControl(char) {
 			return char
 		}
 		return -1
-	}, result)), code, output.truncated, nil
+	}, result)), code, output.truncated || endedEarly, nil
 }
 
 func seccompFilter() ([]byte, error) {
@@ -367,14 +397,24 @@ func seccompFilter() ([]byte, error) {
 	}
 	blocked := []uint32{unix.SYS_SOCKET, unix.SYS_SOCKETPAIR, unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
 		unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_PTRACE, unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV,
+		unix.SYS_FLOCK, unix.SYS_IOCTL,
+		unix.SYS_FANOTIFY_INIT, unix.SYS_FANOTIFY_MARK, unix.SYS_INOTIFY_INIT1,
+		unix.SYS_INOTIFY_ADD_WATCH, unix.SYS_INOTIFY_RM_WATCH,
 		unix.SYS_PIDFD_GETFD, unix.SYS_USERFAULTFD, unix.SYS_ADD_KEY, unix.SYS_KEYCTL, unix.SYS_REQUEST_KEY, unix.SYS_MOUNT,
 		unix.SYS_UMOUNT2, unix.SYS_FSOPEN, unix.SYS_FSCONFIG, unix.SYS_FSMOUNT, unix.SYS_FSPICK, unix.SYS_OPEN_TREE,
 		unix.SYS_MOVE_MOUNT, unix.SYS_MOUNT_SETATTR, unix.SYS_OPEN_TREE_ATTR, unix.SYS_UNSHARE, unix.SYS_SETNS}
 	if runtime.GOARCH == "amd64" {
+		blocked = append(blocked, inotifyInitAMD64)
 		filters = append(filters, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, Jf: 1, K: 0x40000000}, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_KILL_PROCESS})
 	}
 	for _, syscall := range blocked {
 		filters = append(filters, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: syscall}, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)})
+	}
+	filters = append(filters,
+		unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 9, K: unix.SYS_FCNTL},
+		unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 24})
+	for _, operation := range []uint32{unix.F_SETLK, unix.F_SETLKW, unix.F_OFD_SETLK, unix.F_OFD_SETLKW} {
+		filters = append(filters, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: operation}, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)})
 	}
 	filters = append(filters, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
 	var result bytes.Buffer

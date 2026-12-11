@@ -18,10 +18,10 @@ func localAPIRequest(method, path string, payload any) *http.Request {
 		encoded, _ := json.Marshal(payload)
 		body = strings.NewReader(string(encoded))
 	}
-	request := httptest.NewRequest(method, "http://127.0.0.1:8318"+path, body)
+	request := httptest.NewRequest(method, "https://127.0.0.1:8318"+path, body)
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Origin", "http://127.0.0.1:8318")
+		request.Header.Set("Origin", "https://127.0.0.1:8318")
 	}
 	return request
 }
@@ -51,6 +51,74 @@ func TestLocalApplicationPagesAndCrossOriginGuards(t *testing.T) {
 	handler.ServeHTTP(response, wrongHost)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("unexpected Host accepted: %d", response.Code)
+	}
+}
+
+func TestChatRenderingAssetsStayLocal(t *testing.T) {
+	useEphemeralKey(t)
+	root := t.TempDir()
+	store := &configStore{path: filepath.Join(root, "config.json")}
+	server := serverRecord{ID: strings.Repeat("b", 32), Name: "fixture", Address: "host.example", User: "operator", Port: 22}
+	if err := store.change(func(config *localConfig) error {
+		config.Servers = []serverRecord{server}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := applicationHandler(filepath.Join(root, "audit.log"), store.path, nil, nil)
+	page := httptest.NewRecorder()
+	handler.ServeHTTP(page, localAPIRequest(http.MethodGet, "/chat?server="+server.ID, nil))
+	policy := page.Header().Get("Content-Security-Policy")
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="chat-trace-template"`) ||
+		!strings.Contains(policy, "script-src 'self'") || !strings.Contains(policy, "img-src 'self' https:") {
+		t.Fatalf("unexpected chat page: %d", page.Code)
+	}
+	for path, contentType := range map[string]string{
+		"/assets/markdown-it.min.js": "text/javascript",
+		"/assets/highlight.min.js":   "text/javascript",
+		"/assets/highlight.css":      "text/css",
+		"/chat-ui.js":                "text/javascript",
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, localAPIRequest(http.MethodGet, path, nil))
+		if !strings.Contains(page.Body.String(), `"`+path+`"`) || response.Code != http.StatusOK ||
+			!strings.HasPrefix(response.Header().Get("Content-Type"), contentType) || response.Body.Len() == 0 {
+			t.Errorf("missing local rendering asset %s: %d", path, response.Code)
+		}
+	}
+}
+
+func TestLocalControlEndpoints(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root := t.TempDir()
+	handler := localApplicationHandlerWithShutdown(filepath.Join(root, "audit.log"), filepath.Join(root, "config.json"), cancel)
+	check := func(request *http.Request, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("%s %s returned %d, want %d", request.Method, request.URL.Path, response.Code, status)
+		}
+		return response
+	}
+	health := check(localAPIRequest(http.MethodGet, "/api/health", nil), http.StatusOK)
+	if !strings.Contains(health.Body.String(), `"service":"veilbridge"`) {
+		t.Fatal("missing service marker")
+	}
+	payload := map[string]string{}
+	check(localAPIRequest(http.MethodGet, "/api/shutdown", nil), http.StatusMethodNotAllowed)
+	check(localAPIRequest(http.MethodDelete, "/api/shutdown", payload), http.StatusMethodNotAllowed)
+	check(localAPIRequest(http.MethodPost, "/api/shutdown", nil), http.StatusForbidden)
+	crossOrigin := localAPIRequest(http.MethodPost, "/api/shutdown", payload)
+	crossOrigin.Header.Set("Origin", "https://untrusted.invalid")
+	check(crossOrigin, http.StatusForbidden)
+	if ctx.Err() != nil {
+		t.Fatal("rejected request shut down the service")
+	}
+	check(localAPIRequest(http.MethodPost, "/api/shutdown", payload), http.StatusNoContent)
+	if ctx.Err() == nil {
+		t.Fatal("valid request did not shut down the service")
 	}
 }
 

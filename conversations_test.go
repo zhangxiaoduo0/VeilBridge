@@ -83,6 +83,62 @@ func TestConversationSessionsRecoverAndIsolate(t *testing.T) {
 	}
 }
 
+func TestAgentInvalidToolCallRecoverySavesConversation(t *testing.T) {
+	useEphemeralKey(t)
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		var body struct {
+			Messages []agentMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/event-stream")
+		switch requests {
+		case 1:
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"invalid","type":"function","function":{"name":"query_host_diagnostics","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+		case 2:
+			if len(body.Messages) != 4 || body.Messages[3].ToolCallID != "invalid" || !strings.Contains(body.Messages[3].Content, "未执行") {
+				t.Errorf("missing rejected call result: %+v", body.Messages)
+			}
+			fmt.Fprint(writer, `data: {"id":"r2","choices":[{"index":0,"delta":{"content":"已根据可用证据回答。"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		default:
+			t.Error("unexpected model request")
+		}
+	}))
+	defer gateway.Close()
+	config := &configStore{path: filepath.Join(t.TempDir(), "config.json")}
+	server := serverRecord{ID: strings.Repeat("6", 32), Address: "fixture.example"}
+	if err := config.change(func(settings *localConfig) error {
+		settings.Servers = []serverRecord{server}
+		settings.Model = modelConfig{Gateway: gateway.URL, Model: "fixture"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := &conversationStore{config: config}
+	session := conversation{ID: strings.Repeat("d", 32), ServerID: server.ID, Title: "新会话", Messages: []chatMessage{}}
+	if err := store.write(session); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	liveChatWithStore(store, func(context.Context, serverRecord, string) (string, error) {
+		t.Fatal("invalid tool call reached the collector")
+		return "", nil
+	}).ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{
+		"server_id": server.ID, "session_id": session.ID, "revision": 0, "question": "分析", "scope": "auto", "agent": true,
+	}))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"type":"done"`) || strings.Contains(response.Body.String(), `"type":"error"`) {
+		t.Fatalf("recovered response failed: %d %s", response.Code, response.Body.String())
+	}
+	stored, err := store.snapshot(server.ID, session.ID, 1)
+	if err != nil || len(stored.Messages) != 2 || stored.Messages[0].Content != "分析" || stored.Messages[1].Content != "已根据可用证据回答。" {
+		t.Fatalf("recovered answer was not saved: %+v %v", stored, err)
+	}
+}
+
 func TestConversationSummaryResumesThroughGateway(t *testing.T) {
 	useEphemeralKey(t)
 	requests := 0

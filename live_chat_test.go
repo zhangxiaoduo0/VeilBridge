@@ -36,6 +36,7 @@ func TestLiveChatStreamsFreshProcessSnapshotWithHistory(t *testing.T) {
 		}
 		writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		_, _ = fmt.Fprint(writer, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"do not emit this\"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"content\":\"<think>private draft</think>\"}}]}\n\n"+
 			"data: {\"choices\":[{\"delta\":{\"content\":\"进程 \"}}]}\n\n"+
 			"data: {\"choices\":[{\"delta\":{\"content\":\"421\"}}]}\n\n"+
 			"data: [DONE]\n\n")
@@ -68,8 +69,13 @@ func TestLiveChatStreamsFreshProcessSnapshotWithHistory(t *testing.T) {
 	}
 	stream := response.Body.String()
 	if !strings.Contains(stream, `"text":"进程 ","type":"delta"`) || !strings.Contains(stream, `"text":"421","type":"delta"`) ||
-		!strings.Contains(stream, `"type":"done"`) || strings.Contains(stream, "do not emit this") || strings.Contains(stream, processSnapshot) {
+		!strings.Contains(stream, `"type":"done"`) || strings.Contains(stream, processSnapshot) {
 		t.Fatalf("unexpected stream: %s", stream)
+	}
+	if !strings.Contains(stream, `"text":"do not emit this","type":"thinking"`) ||
+		!strings.Contains(stream, `"text":"private draft","type":"thinking"`) ||
+		strings.Contains(stream, `private draft</think>`) {
+		t.Fatal("thinking events did not stay separate from reply")
 	}
 	input["scope"] = "unrecognized"
 	response = httptest.NewRecorder()

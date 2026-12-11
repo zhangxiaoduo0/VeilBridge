@@ -446,6 +446,8 @@ function setupChat(page) {
   let sessionsBusy = false;
   let lastCompletedReply = "";
   let extractingCommands = false;
+  answers.addEventListener("click", copyChatCode);
+  answers.addEventListener("click", loadChatImage);
 
   function updateControls() {
     sendChat.disabled = Boolean(activeChat) || sessionsBusy || !session || operating || Boolean(pendingOperation) || !question.value.trim();
@@ -475,25 +477,6 @@ function setupChat(page) {
     if (!sessionSelect.value && list.length) sessionSelect.value = list[0].id;
   }
 
-  function replyWriter(element) {
-    let paragraph = null;
-    let currentText = "";
-    return (text) => {
-      const parts = (currentText + text).split(/\r?\n(?:[ \t]*\r?\n)+/);
-      currentText = parts[parts.length - 1];
-      for (const [index, part] of parts.entries()) {
-        if (index > 0) paragraph = null;
-        if (!part.trim()) continue;
-        if (!paragraph) {
-          paragraph = document.createElement("p");
-          element.append(paragraph);
-        }
-        const displayText = part.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
-        if (paragraph.textContent !== displayText) paragraph.textContent = displayText;
-      }
-    };
-  }
-
   function renderSession() {
     answers.replaceChildren();
     lastCompletedReply = "";
@@ -508,9 +491,9 @@ function setupChat(page) {
       const answer = document.createElement("div");
       prompt.className = "message-text chat-user";
       prompt.textContent = session.messages[index].content;
-      answer.className = "message-text chat-reply";
+      answer.className = "chat-reply";
       const reply = session.messages[index + 1].content;
-      replyWriter(answer)(reply);
+      renderChatReply(answer, reply);
       article.append(prompt, answer);
       answers.append(article);
       lastCompletedReply = reply.trim();
@@ -744,33 +727,62 @@ function setupChat(page) {
     prompt.textContent = text;
     prompt.className = "message-text chat-user";
     prompt.setAttribute("aria-label", "你的消息");
-    answer.className = "message-text chat-reply";
+    answer.className = "chat-reply";
     answer.setAttribute("aria-label", "助手回复");
-    const appendReply = replyWriter(answer);
-    article.append(prompt, answer);
+    const useAgent = agentMode.checked;
+    const trace = useAgent ? createChatTrace() : null;
+    article.append(prompt);
+    if (trace) article.append(trace.element);
+    article.append(answer);
     answers.append(article);
     answers.scrollTop = answers.scrollHeight;
     activeChat = new AbortController();
     question.value = "";
     updateControls();
     setStatus(chatStatus, "正在准备会话上下文…");
+    let draft = "";
+    let reply = "";
+    let thinkingOpen = false;
+    let frame = 0;
+    function paintReply(state) {
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = 0;
+      const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
+      answer.dataset.state = state;
+      renderChatReply(answer, reply || draft, state === "complete");
+      if (atBottom) answers.scrollTop = answers.scrollHeight;
+    }
     try {
-      const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: agentMode.checked, save_evidence: agentMode.checked && Boolean(saveEvidence?.checked) };
+      const payload = { server_id: page.dataset.serverId, session_id: session.id, revision: session.revision, question: text, scope: "auto", agent: useAgent, save_evidence: useAgent && Boolean(saveEvidence?.checked) };
       if (saveEvidence) saveEvidence.checked = false;
       let evidenceNotice = "";
-      let reply = "";
       const saved = await readEventStream("/api/chat/live", payload, activeChat.signal, ({ type, text }) => {
         if (type === "status") setStatus(chatStatus, text);
         if (type === "notice") evidenceNotice = text;
-        if (type === "paragraph" || type === "delta") {
-          if (type === "delta" && !answer.textContent) setStatus(chatStatus, "正在接收回答…");
-          const atBottom = answers.scrollHeight - answers.scrollTop - answers.clientHeight < 48;
-          const fragment = type === "paragraph" ? "\n\n" : text;
-          reply += fragment;
-          appendReply(fragment);
-          if (atBottom) answers.scrollTop = answers.scrollHeight;
+        if (type === "round") setStatus(chatStatus, "正在通过 Magpie 分析…");
+        if (type === "tool_start") setStatus(chatStatus, `${text}…`);
+        trace?.receive(type, text);
+        if (type === "draft_reset") {
+          draft = "";
+          paintReply("streaming");
+        } else if (type === "thinking") {
+          if (text === "…" && thinkingOpen) {
+            thinkingOpen = false;
+            return;
+          }
+          thinkingOpen = true;
+        } else if (type === "draft" || type === "delta") {
+          if (!reply && !draft) setStatus(chatStatus, "正在接收回答…");
+          if (type === "draft") draft += text;
+          else {
+            draft = "";
+            reply += text;
+          }
+          if (!frame) frame = window.requestAnimationFrame(() => paintReply("streaming"));
         }
       });
+      paintReply("complete");
+      trace?.finish("done");
       lastCompletedReply = reply.trim();
       session.revision = saved.revision;
       session.title = saved.title;
@@ -778,11 +790,15 @@ function setupChat(page) {
       selected.textContent = session.title;
       sessionSelect.prepend(selected);
       sessionSelect.value = session.id;
-      setStatus(chatStatus, evidenceNotice);
+      setStatus(chatStatus, evidenceNotice || "回答已完成。");
     } catch (error) {
-      if (!answer.textContent) article.remove();
-      if (!activeChat.signal.aborted && !question.value) question.value = text;
-      setStatus(chatStatus, activeChat.signal.aborted ? "已停止生成；可刷新确认会话记录。" : `${error.message}${answer.textContent ? " 当前回答未确认保存，可刷新会话或复制保留。" : ""}`, !activeChat.signal.aborted);
+      const stopped = activeChat.signal.aborted;
+      draft = "";
+      paintReply("incomplete");
+      trace?.finish(stopped ? "stopped" : "failed");
+      if (!answer.textContent && !trace) article.remove();
+      if (!stopped && !question.value) question.value = text;
+      setStatus(chatStatus, stopped ? "已停止生成；可刷新确认会话记录。" : `${error.message}${answer.textContent ? " 当前回答未确认保存，可刷新会话或复制保留。" : ""}`, !stopped);
     } finally {
       activeChat = null;
       updateControls();

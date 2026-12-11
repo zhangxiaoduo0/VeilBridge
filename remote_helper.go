@@ -81,6 +81,10 @@ func fetchHelperReport(client *ssh.Client, file, digest string, input hosthelper
 		output.limit = hosthelper.MaxReport + (hosthelper.MaxEvidence+2)/3*4
 	}
 	if err := runSSHSession(client, helperExec(file, digest), bytes.NewReader(payload), &output, io.Discard); err != nil {
+		var exit *ssh.ExitError
+		if errors.As(err, &exit) && exit.ExitStatus() == 2 && (input.Kind == "disk_evidence" || input.Kind == "host_query" || input.Kind == "deleted_files" || input.Kind == "process") {
+			return result, errors.New("当前服务器的助手版本不支持此查询，请在服务器列表点击“更新只读助手”")
+		}
 		return result, errors.New("助手未能运行，请检查账户权限并更新只读助手")
 	}
 	if hosthelper.Decode(&output.buffer, &result) != nil || result.Version != hosthelper.Version || result.Kind != input.Kind || result.CollectedAt.IsZero() ||

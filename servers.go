@@ -269,19 +269,14 @@ func (store *configStore) load() (localConfig, error) {
 
 func (store *configStore) read() (localConfig, error) {
 	config := localConfig{Servers: []serverRecord{}, Model: modelConfig{Gateway: defaultMagpieGateway}}
-	file, err := os.Open(store.path)
+	contents, err := store.readContents()
 	if errors.Is(err, os.ErrNotExist) {
 		return config, nil
 	}
 	if err != nil {
 		return config, err
 	}
-	defer file.Close()
-	contents, err := readBounded(file, 4<<20)
-	if err != nil {
-		return config, err
-	}
-	if err := store.decode(contents, &config); err != nil {
+	if _, err := store.decode(contents, &config); err != nil {
 		return config, err
 	}
 	if config.Servers == nil {
@@ -314,22 +309,32 @@ func (store *configStore) read() (localConfig, error) {
 	return config, nil
 }
 
-func (store *configStore) decode(contents []byte, config *localConfig) error {
+func (store *configStore) readContents() ([]byte, error) {
+	file, err := os.Open(store.path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return readBounded(file, 4<<20)
+}
+
+func (store *configStore) decode(contents []byte, config *localConfig) (bool, error) {
 	var envelope sealedConfig
-	if json.Unmarshal(contents, &envelope) == nil && envelope.Version != 0 {
+	encrypted := json.Unmarshal(contents, &envelope) == nil && envelope.Version != 0
+	if encrypted {
 		sealer, err := store.configSealer()
 		if err != nil {
-			return err
+			return true, err
 		}
 		plaintext, err := envelope.decrypt(sealer)
 		if err != nil {
-			return errors.New("无法解密本地配置；请确认系统凭据库中的数据密钥未被删除")
+			return true, fmt.Errorf("无法用当前系统账户解密本地配置；请确认正在使用原账户及其数据密钥：%w", err)
 		}
 		contents = plaintext
 	}
 	var stored storedLocalConfig
 	if err := decodeJSON(bytes.NewReader(contents), &stored, true); err != nil {
-		return err
+		return encrypted, err
 	}
 	config.Servers = make([]serverRecord, 0, len(stored.Servers))
 	config.Model = stored.Model
@@ -345,7 +350,7 @@ func (store *configStore) decode(contents []byte, config *localConfig) error {
 		}
 		config.Servers = append(config.Servers, server)
 	}
-	return nil
+	return encrypted, nil
 }
 
 func (store *configStore) configSealer() (configSealer, error) {
@@ -362,19 +367,16 @@ func (store *configStore) configSealer() (configSealer, error) {
 func (store *configStore) migrate() error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	contents, err := os.ReadFile(store.path)
+	contents, err := store.readContents()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var envelope sealedConfig
-	if json.Unmarshal(contents, &envelope) == nil && envelope.Version != 0 {
-		return nil
-	}
-	config, err := store.read()
-	if err != nil {
+	var config localConfig
+	encrypted, err := store.decode(contents, &config)
+	if err != nil || encrypted {
 		return err
 	}
 	return store.writeSealed(config)

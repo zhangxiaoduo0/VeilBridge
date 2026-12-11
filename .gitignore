@@ -5,3 +5,4 @@
 /*.exe
 /*.exe~
 /cover_*_linux_*.tar.gz
+/veilbridge-config.json

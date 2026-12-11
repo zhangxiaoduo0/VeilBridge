@@ -1,32 +1,101 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+
+	"openstudy/cmd"
 )
 
 func main() {
+	if len(os.Args) > 1 && !cmd.IsController() && strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "-h" && os.Args[1] != "--help" {
+		legacyMain()
+		return
+	}
+	if err := cmd.Execute(context.Background(), runLocalServer); err != nil {
+		os.Exit(1)
+	}
+}
+
+func runLocalServer(parent context.Context, configPath, auditPath string) error {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
-		log.Fatal("cannot determine the user configuration directory")
+		return fmt.Errorf("无法确定用户配置目录：%w", err)
 	}
-	defaultConfigPath := filepath.Join(configDir, "veilbridge", "config.json")
-	if err := os.MkdirAll(filepath.Dir(defaultConfigPath), 0700); err != nil {
-		log.Printf("无法访问配置目录 %s：%v，将使用工作目录", defaultConfigPath, err)
-		cwd, _ := os.Getwd()
-		defaultConfigPath = filepath.Join(cwd, "veilbridge-config.json")
+
+	tlsConfig, err := loadOrGenerateTLSConfig(configDir)
+	if err != nil {
+		return fmt.Errorf("无法加载 TLS 证书：%w", err)
 	}
+
+	baseListener, err := net.Listen("tcp4", cmd.LocalAddress)
+	if err != nil {
+		return fmt.Errorf("无法监听 %s：%w", cmd.LocalAddress, err)
+	}
+	defer baseListener.Close()
+
+	listener := tls.NewListener(baseListener, tlsConfig)
+
+	if configPath == "" {
+		configPath = filepath.Join(configDir, "veilbridge", "config.json")
+	}
+	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {
+		return fmt.Errorf("无法创建本地配置目录，请检查权限或指定可写的 --config 路径：%w", err)
+	}
+	if auditPath == "" {
+		auditPath, err = defaultAuditPath()
+		if err != nil {
+			return err
+		}
+	}
+
+	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	server := newServer(cmd.LocalAddress, localApplicationHandlerWithShutdown(auditPath, configPath, cancel))
+	server.WriteTimeout = agentTimeout + 2*time.Minute
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	log.Printf("VeilBridge 正在监听 %s", cmd.LocalURL)
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+		shutdownCtx, release := context.WithTimeout(context.Background(), 10*time.Second)
+		defer release()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("VeilBridge 关闭超时：%w", err)
+		}
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+}
+
+func defaultAuditPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		log.Fatal("cannot determine the user home directory")
+		return "", fmt.Errorf("无法确定用户主目录：%w", err)
 	}
-	auditPath := flag.String("audit", filepath.Join(home, ".local", "share", "cover", "redactions.log"), "Cover audit log path")
-	configPath := flag.String("config", defaultConfigPath, "VeilBridge local configuration path")
+	return filepath.Join(home, ".local", "share", "cover", "redactions.log"), nil
+}
+
+func legacyMain() {
+	auditPath := flag.String("audit", "", "Cover audit log path")
+	configPath := flag.String("config", "", "VeilBridge local configuration path")
 	mode := flag.String("mode", "local", "local, agent, or manager")
 	managerURL := flag.String("manager-url", "", "HTTPS manager ingest origin (agent mode)")
 	node := flag.String("node", "", "operator-assigned node ID (agent mode)")
@@ -40,9 +109,10 @@ func main() {
 
 	switch *mode {
 	case "local":
-		server := newServer("127.0.0.1:8318", localApplicationHandler(*auditPath, *configPath))
-		server.WriteTimeout = 6 * time.Minute
-		log.Fatal(server.ListenAndServe())
+		if err := runLocalServer(context.Background(), *configPath, *auditPath); err != nil {
+			log.Fatal(err)
+		}
+		return
 	case "agent", "manager":
 	default:
 		log.Fatal("mode must be local, agent, or manager")
@@ -64,6 +134,12 @@ func main() {
 			log.Fatal(newServer(*ingestAddr, ingestHandler(store, token)).ListenAndServeTLS(*certFile, *keyFile))
 		}()
 		log.Fatal(newServer("127.0.0.1:8320", managerHandler(store)).ListenAndServe())
+	}
+	if *auditPath == "" {
+		*auditPath, err = defaultAuditPath()
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	endpoint, err := reportEndpoint(*managerURL)
 	if err != nil || !nodePattern.MatchString(*node) || *interval < 15*time.Second || *interval > 2*time.Minute {

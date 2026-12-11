@@ -205,7 +205,7 @@ func summarizeConversation(ctx context.Context, gateway, model, oldSummary strin
 		}
 		result.WriteString(text)
 		return nil
-	})
+	}, nil)
 	if err != nil || strings.TrimSpace(result.String()) == "" {
 		return "", errors.New("会话摘要失败，原始聊天记录已保留，请重试")
 	}

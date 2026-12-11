@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,14 @@ import (
 )
 
 func main() {
-	if os.Geteuid() == 0 || len(os.Args) != 1 {
+	if os.Geteuid() == 0 {
+		os.Exit(2)
+	}
+	if len(os.Args) == 3 && os.Args[1] == hostQueryShell {
+		startHostQueryShell(os.Args[2])
+		os.Exit(1)
+	}
+	if len(os.Args) != 1 {
 		os.Exit(2)
 	}
 	timer := time.AfterFunc(32*time.Second, func() { os.Exit(1) })
@@ -52,6 +60,15 @@ func collect(ctx context.Context, query hosthelper.Request) (any, string, bool) 
 		return struct{}{}, "ok", false
 	case "storage":
 		return hostStorage(ctx)
+	case "disk_evidence":
+		return diskEvidence(ctx, query)
+	case "host_query":
+		return hostFilesystemQuery(ctx, query.Script)
+	case "deleted_files":
+		return readDeletedFiles(ctx)
+	case "process":
+		return readHostCommand(ctx, "ps", "-p", strconv.FormatInt(int64(query.PID), 10),
+			"-o", "pid,ppid,user,etimes,pcpu,pmem,comm")
 	case "services":
 		return readHostCommand(ctx, "systemctl", "--no-pager", "--no-legend", "--plain", "list-units", "--type=service", "--all")
 	case "service":

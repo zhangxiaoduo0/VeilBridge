@@ -15,7 +15,7 @@ import (
 func TestAuditDashboard(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 	handler := dashboardHandler(path)
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/", nil)
+	request := httptest.NewRequest(http.MethodGet, "https://127.0.0.1:8318/", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "等待 Cover") {

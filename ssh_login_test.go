@@ -21,6 +21,15 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func TestSSHWithoutFingerprintOrKnownHostsRequiresConfirmation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if _, err := sshHostVerification(""); err == nil {
+		t.Fatal("SSH must require explicit host fingerprint confirmation when no trusted key exists")
+	}
+}
+
 func TestFetchedHostFingerprintWorksWithMultipleHostKeyTypes(t *testing.T) {
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -249,7 +258,7 @@ func TestConfirmedOperationStreamsBeforeSSHExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Host = "127.0.0.1:8318"
-	request.Header.Set("Origin", "http://127.0.0.1:8318")
+	request.Header.Set("Origin", "https://127.0.0.1:8318")
 	request.Header.Set("Content-Type", "application/json")
 	confirmed, err := web.Client().Do(request)
 	if err != nil {

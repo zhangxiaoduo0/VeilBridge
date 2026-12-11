@@ -115,14 +115,57 @@ func (store *previewStore) expireLocked(now time.Time) {
 }
 
 func localApplicationHandler(auditPath, configPath string) http.Handler {
-	if store := (&configStore{path: configPath}); store.migrate() != nil {
-		log.Print("无法迁移本机配置文件；请确认系统凭据库可用")
+	return localApplicationHandlerWithShutdown(auditPath, configPath, nil)
+}
+
+func localApplicationHandlerWithShutdown(auditPath, configPath string, cancel context.CancelFunc) http.Handler {
+	store := &configStore{path: configPath}
+	if err := store.migrate(); err != nil {
+		log.Printf("无法读取本地配置 %q：%v", configPath, err)
+		mux := http.NewServeMux()
+		registerLocalControlRoutes(mux, cancel, false)
+		mux.HandleFunc("/", func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Cache-Control", "no-store")
+			http.Error(writer, "本地配置不可用；请核对配置路径，并用原系统账户重新启动", http.StatusServiceUnavailable)
+		})
+		return mux
 	}
-	return applicationHandler(auditPath, configPath, collectJournal, testSSH)
+	return applicationHandlerWithShutdown(auditPath, store, collectJournal, testSSH, cancel)
+}
+
+func registerLocalControlRoutes(mux *http.ServeMux, cancel context.CancelFunc, ready bool) {
+	mux.HandleFunc("/api/health", func(writer http.ResponseWriter, request *http.Request) {
+		if !validAPIRequest(writer, request, false) {
+			return
+		}
+		if !ready {
+			writeJSON(writer, http.StatusServiceUnavailable, map[string]string{"service": "veilbridge", "error": "config_unavailable"})
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]string{"service": "veilbridge"})
+	})
+	if cancel == nil {
+		return
+	}
+	mux.HandleFunc("/api/shutdown", func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", http.MethodPost)
+			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validAPIRequest(writer, request, true) {
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
+		cancel()
+	})
 }
 
 func applicationHandler(auditPath, configPath string, collect func(context.Context, serverRecord) (logSummary, error), check func(context.Context, serverRecord) error) http.Handler {
-	config := &configStore{path: configPath}
+	return applicationHandlerWithShutdown(auditPath, &configStore{path: configPath}, collect, check, nil)
+}
+
+func applicationHandlerWithShutdown(auditPath string, config *configStore, collect func(context.Context, serverRecord) (logSummary, error), check func(context.Context, serverRecord) error, cancel context.CancelFunc) http.Handler {
 	pending := newPreviewStore()
 	operations := &operationStore{entries: make(map[string]pendingOperation)}
 	mux := http.NewServeMux()
@@ -165,6 +208,13 @@ func applicationHandler(auditPath, configPath string, collect func(context.Conte
 	mux.HandleFunc("/console.css", serveLocalAsset("console.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("/dialogs.css", serveLocalAsset("dialogs.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("/app.js", serveLocalAsset("app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("/chat-ui.js", serveLocalAsset("chat-ui.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("/assets/markdown-it.min.js", serveLocalAsset("web-assets/markdown-it.min.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("/assets/highlight.min.js", serveLocalAsset("web-assets/highlight.min.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("/assets/highlight.css", serveLocalAsset("web-assets/highlight.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("/assets/markdown-it-LICENSE.txt", serveLocalAsset("web-assets/markdown-it-LICENSE.txt", "text/plain; charset=utf-8"))
+	mux.HandleFunc("/assets/highlight.js-LICENSE.txt", serveLocalAsset("web-assets/highlight.js-LICENSE.txt", "text/plain; charset=utf-8"))
+	registerLocalControlRoutes(mux, cancel, true)
 	mux.HandleFunc("/api/servers", func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodGet {
 			if !validAPIRequest(writer, request, false) {
@@ -351,7 +401,7 @@ func validAPIRequest(writer http.ResponseWriter, request *http.Request, modifyin
 			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 			return false
 		}
-		if request.Header.Get("Origin") != "http://"+request.Host || request.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if request.Header.Get("Origin") != "https://"+request.Host || request.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.Error(writer, "cross-origin request rejected", http.StatusForbidden)
 			return false
 		}
@@ -360,7 +410,7 @@ func validAPIRequest(writer http.ResponseWriter, request *http.Request, modifyin
 			return false
 		}
 	} else if request.Method != http.MethodGet || request.Header.Get("Sec-Fetch-Site") == "cross-site" ||
-		(request.Header.Get("Origin") != "" && request.Header.Get("Origin") != "http://"+request.Host) {
+		(request.Header.Get("Origin") != "" && request.Header.Get("Origin") != "https://"+request.Host) {
 		http.Error(writer, "invalid local API request", http.StatusForbidden)
 		return false
 	}
@@ -394,7 +444,7 @@ func writeLocalPage(writer http.ResponseWriter, request *http.Request, name stri
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	writer.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	writer.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' https:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	if err := appTemplates.ExecuteTemplate(writer, name, data); err != nil {
 		http.Error(writer, "cannot render local application", http.StatusInternalServerError)
 	}

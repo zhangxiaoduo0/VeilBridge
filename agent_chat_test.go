@@ -69,6 +69,35 @@ func TestAgentMultipleRoundsAndScopeIsolation(t *testing.T) {
 	}
 }
 
+func TestAgentRunsBeyondTwoHundredCollectionRounds(t *testing.T) {
+	const collectionRounds = 201
+	requests := 0
+	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requests <= collectionRounds {
+			fmt.Fprintf(writer, "data: {\"id\":\"r%d\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call%d\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n", requests, requests)
+			return
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"final\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"已完成 201 轮采集\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer gateway.Close()
+	calls := 0
+	completedQueries := 0
+	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(context.Context, serverRecord, string) (string, error) {
+		calls++
+		return "fixture", nil
+	}, func(kind, _ string) error {
+		if kind == "tool_done" {
+			completedQueries++
+		}
+		return nil
+	})
+	if err != nil || requests != collectionRounds+1 || calls != collectionRounds || completedQueries != collectionRounds {
+		t.Fatalf("agent stopped before final answer: requests=%d calls=%d completed=%d error=%v", requests, calls, completedQueries, err)
+	}
+}
+
 func TestAgentAcceptsFourParallelToolRequests(t *testing.T) {
 	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -160,17 +189,45 @@ func TestAgentPreservesLongPreviousAnswer(t *testing.T) {
 	}
 }
 
-func TestAgentRejectsInvalidScopeArguments(t *testing.T) {
+func TestAgentRetriesInvalidScopeArgumentsWithoutExecutingThem(t *testing.T) {
 	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
+		var body struct {
+			Messages []agentMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
 		writer.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bad\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\",\\\"command\\\":\\\"id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		switch requests {
+		case 1:
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bad\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\",\\\"command\\\":\\\"id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		case 2:
+			if len(body.Messages) != 4 || body.Messages[3].ToolCallID != "bad" || !strings.Contains(body.Messages[3].Content, "未执行") {
+				t.Errorf("invalid tool call was not reported to the model: %+v", body.Messages)
+			}
+			fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"good\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		case 3:
+			if len(body.Messages) != 6 || body.Messages[5].ToolCallID != "good" || body.Messages[5].Content != "fixture" {
+				t.Errorf("corrected tool result was not returned: %+v", body.Messages)
+			}
+			fmt.Fprint(writer, "data: {\"id\":\"r3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		default:
+			t.Error("unexpected model request")
+		}
 	}))
 	defer gateway.Close()
 	calls := 0
-	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(context.Context, serverRecord, string) (string, error) { calls++; return "", nil }, func(string, string) error { return nil })
-	if err == nil || calls != 0 || requests != 1 {
+	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(_ context.Context, _ serverRecord, scope string) (string, error) {
+		calls++
+		if scope != "resources" {
+			t.Errorf("unexpected scope: %s", scope)
+		}
+		return "fixture", nil
+	}, func(string, string) error { return nil })
+	if err != nil || calls != 1 || requests != 3 {
 		t.Fatalf("unexpected result: error=%v calls=%d requests=%d", err, calls, requests)
 	}
 }
@@ -216,9 +273,15 @@ func TestAgentFinalAnswerFinishReasons(t *testing.T) {
 
 func TestAgentChatStreamsErrorsAndProgress(t *testing.T) {
 	useEphemeralKey(t)
+	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
 		writer.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"warnings\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		if requests == 1 {
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"warnings\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"根据采集结果，告警数据不可用。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer gateway.Close()
 	store := &configStore{path: filepath.Join(t.TempDir(), "settings.json")}
@@ -237,18 +300,21 @@ func TestAgentChatStreamsErrorsAndProgress(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "question": "分析", "scope": "auto", "agent": true}))
-	if response.Code != http.StatusOK || !response.Flushed || calls != 4 || !strings.Contains(response.Body.String(), "正在通过 SSH 读取告警统计") || !strings.Contains(response.Body.String(), `"type":"error"`) || strings.Contains(response.Body.String(), "private error") {
+	if response.Code != http.StatusOK || !response.Flushed || calls != 1 || requests != 2 || !strings.Contains(response.Body.String(), `"text":"读取告警统计","type":"tool_start"`) || !strings.Contains(response.Body.String(), `"text":"读取告警统计","type":"tool_failed"`) || !strings.Contains(response.Body.String(), "根据采集结果") || strings.Contains(response.Body.String(), `"type":"error"`) || strings.Contains(response.Body.String(), "private error") {
 		t.Fatalf("unexpected agent stream: %d calls=%d body=%s", response.Code, calls, response.Body.String())
 	}
 }
 
-func TestAgentStreamsParagraphBetweenRounds(t *testing.T) {
+func TestAgentSeparatesDraftsAndToolProgress(t *testing.T) {
 	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
 		writer.Header().Set("Content-Type", "text/event-stream")
 		if requests == 1 {
-			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"先完成基础采集。\",\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"content":"<thi","reasoning_content":"private reasoning"}}]}`+"\n\n")
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"content":"nk>private tagged text</th"}}]}`+"\n\n")
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"content":"ink>重新实测。"}}]}`+"\n\n")
+			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
 		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -269,26 +335,37 @@ func TestAgentStreamsParagraphBetweenRounds(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "question": "分析", "scope": "auto", "agent": true}))
 	body := response.Body.String()
-	first := strings.Index(body, `"text":"先完成基础采集。"`)
-	separator := strings.Index(body, `"type":"paragraph"`)
-	last := strings.Index(body, `"text":"完成"`)
-	if response.Code != http.StatusOK || requests != 2 || first < 0 || separator <= first || last <= separator || strings.Count(body, `"type":"paragraph"`) != 1 {
-		t.Fatalf("unexpected paragraph stream: %d requests=%d body=%s", response.Code, requests, body)
+	if response.Code != http.StatusOK || requests != 2 || strings.Contains(body, "private reasoning") || strings.Contains(body, "private tagged text") {
+		t.Fatalf("unexpected Agent response: %d requests=%d body=%s", response.Code, requests, body)
+	}
+	for _, expected := range []string{`"type":"round"`, `"text":"重新实测。","type":"draft"`, `"text":"重新实测。","type":"draft_reset"`, `"type":"tool_start"`, `"type":"tool_done"`, `"type":"round"`, `"text":"完成","type":"draft"`, `"text":"完成","type":"delta"`, `"type":"done"`} {
+		_, remaining, found := strings.Cut(body, expected)
+		if !found {
+			t.Fatalf("missing stream event %s in %s", expected, response.Body.String())
+		}
+		body = remaining
 	}
 }
 
-func TestAgentParagraphMarkerSavesInConversation(t *testing.T) {
+func TestAgentSavesOnlyFinalMarkdownAfterRepeatedDrafts(t *testing.T) {
 	useEphemeralKey(t)
+	const opening = "重新实测，不复用上一轮的数字。"
+	const finalAnswer = opening + "\n\n## 结论\n\n```bash\ndf -h\n```"
 	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
 		writer.Header().Set("Content-Type", "text/event-stream")
-		if requests == 1 {
-			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"先完成基础采集。\"}}]}\n\n")
-			fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"read_host_diagnostics\",\"arguments\":\"{\\\"scope\\\":\\\"resources\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		if requests <= 2 {
+			fmt.Fprintf(writer, `data: {"id":"r%d","choices":[{"index":0,"delta":{"content":%q}}]}`+"\n\n", requests, opening)
+			fmt.Fprintf(writer, `data: {"id":"r%d","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call%d","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"resources\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", requests, requests)
 			return
 		}
-		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		if requests == 3 {
+			fmt.Fprintf(writer, `data: {"id":"r3","choices":[{"index":0,"delta":{"content":%q},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n", opening+" 截断草稿。")
+			return
+		}
+		fmt.Fprintf(writer, `data: {"id":"r4","choices":[{"index":0,"delta":{"content":%q}}]}`+"\n\n", opening)
+		fmt.Fprintf(writer, `data: {"id":"r4","choices":[{"index":0,"delta":{"content":%q},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", strings.TrimPrefix(finalAnswer, opening))
 	}))
 	defer gateway.Close()
 	store := &configStore{path: filepath.Join(t.TempDir(), "settings.json")}
@@ -312,26 +389,46 @@ func TestAgentParagraphMarkerSavesInConversation(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, localAPIRequest(http.MethodPost, "/api/chat/live", map[string]any{"server_id": server.ID, "session_id": session.ID, "revision": session.Revision, "question": "分析", "scope": "auto", "agent": true}))
-	if response.Code != http.StatusOK || requests != 2 {
+	if response.Code != http.StatusOK || requests != 4 || strings.Count(response.Body.String(), `"type":"draft_reset"`) != 3 || strings.Count(response.Body.String(), `"type":"delta"`) != 1 {
 		t.Fatalf("unexpected save response: %d requests=%d body=%s", response.Code, requests, response.Body.String())
 	}
 	saved, err := conversations.snapshot(server.ID, session.ID, session.Revision+1)
-	if err != nil || len(saved.Messages) != 2 || saved.Messages[1].Content != "先完成基础采集。\n\n完成" {
-		t.Fatalf("paragraph marker missing: %+v %v", saved.Messages, err)
+	if err != nil || len(saved.Messages) != 2 || saved.Messages[1].Content != finalAnswer {
+		t.Fatalf("saved answer contains a draft or lost Markdown: %+v %v", saved.Messages, err)
 	}
 }
 
-func TestAgentRejectsArbitraryCommands(t *testing.T) {
+func TestAgentRejectsArbitraryCommandsAndContinuesValidCalls(t *testing.T) {
 	requests := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
+		var body struct {
+			Messages []agentMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
 		writer.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(writer, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bad\",\"type\":\"function\",\"function\":{\"name\":\"run_shell\",\"arguments\":\"{\\\"command\\\":\\\"touch /tmp/test\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		if requests == 1 {
+			fmt.Fprint(writer, `data: {"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"bad","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"touch /tmp/test\"}"}},{"index":1,"id":"good","type":"function","function":{"name":"read_host_diagnostics","arguments":"{\"scope\":\"resources\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		if requests != 2 || len(body.Messages) != 5 || body.Messages[3].ToolCallID != "bad" || !strings.Contains(body.Messages[3].Content, "未执行") || body.Messages[4].ToolCallID != "good" || body.Messages[4].Content != "fixture" {
+			t.Errorf("incorrect results for mixed tool calls: %+v", body.Messages)
+		}
+		fmt.Fprint(writer, "data: {\"id\":\"r2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer gateway.Close()
 	calls := 0
-	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(context.Context, serverRecord, string) (string, error) { calls++; return "", nil }, func(string, string) error { return nil })
-	if err == nil || calls != 0 || requests != 1 {
-		t.Fatalf("unapproved tool was executed: %d, error: %v", calls, err)
+	err := runDiagnosticAgent(context.Background(), gateway.URL+"/v1", "fixture", "test", nil, serverRecord{}, func(_ context.Context, _ serverRecord, scope string) (string, error) {
+		calls++
+		if scope != "resources" {
+			t.Errorf("unexpected scope: %s", scope)
+		}
+		return "fixture", nil
+	}, func(string, string) error { return nil })
+	if err != nil || calls != 1 || requests != 2 {
+		t.Fatalf("unapproved tool was executed or recovery failed: %d, requests=%d, error=%v", calls, requests, err)
 	}
 }

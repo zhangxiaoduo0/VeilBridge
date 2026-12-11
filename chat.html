@@ -4,7 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Server.Name}} · VeilBridge</title>
+  <link rel="stylesheet" href="/assets/highlight.css">
   <link rel="stylesheet" href="/console.css">
+  <script src="/assets/markdown-it.min.js" defer></script>
+  <script src="/assets/highlight.min.js" defer></script>
+  <script src="/chat-ui.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -21,9 +25,15 @@
         <div class="socket-head"><h2 id="chat-title">实时问答</h2><span class="technical">{{if .Server.HelperInstalled}}只读助手已部署{{else if eq .Server.AccessMode "operations"}}需手动确认执行{{else}}基础只读诊断{{end}}</span></div>
         <div class="session-bar"><label>会话<select id="session-select" aria-label="选择会话"></select></label><button id="session-new" type="button" class="secondary">新建会话</button><button id="session-delete" type="button" class="secondary">删除会话</button><button id="evidence-delete" type="button" class="secondary" title="删除当前会话的加密日志副本，保留聊天记录">删除证据副本</button></div>
         <div class="socket-thread">
-          <section id="answers" class="socket-messages" aria-label="当前会话" aria-live="polite" tabindex="0"></section>
+          <section id="answers" class="socket-messages" aria-label="当前会话" tabindex="0"></section>
           <p class="chat-empty">输入一个问题开始，例如「哪些进程占用内存最多？」</p>
         </div>
+        <template id="chat-trace-template">
+          <details class="chat-trace">
+            <summary title="查看分析轮次、公开进展和查询状态"><span>诊断进度</span><span class="chat-trace-meta"></span></summary>
+            <ol class="chat-trace-list" aria-label="诊断步骤"></ol>
+          </details>
+        </template>
         <form id="question-form" class="socket-composer" method="post">
           <label class="visually-hidden" for="question">发送消息</label>
           <textarea id="question" required rows="2" maxlength="4000" placeholder="{{if .Server.HelperInstalled}}例如：查看 Docker 网络和占用，给出清理建议{{else}}向 AI 提问当前进程、资源或日志{{end}}… Enter 发送，Shift+Enter 换行"></textarea>

@@ -23,7 +23,7 @@ func hostStorage(ctx context.Context) (any, string, bool) {
 	if status != "ok" {
 		return nil, status, partial
 	}
-	paths := []string{"/var/log", "/var/cache", "/var/lib", "/tmp", "/opt", "/srv", "/home"}
+	paths := []string{"/", "/usr", "/root", "/var/lib", "/var/log", "/var/cache", "/var/www", "/var/tmp", "/opt", "/srv", "/home", "/tmp"}
 	usage := make([]directoryUsage, 0, len(paths))
 	var omitted []string
 	var largest []directoryUsage
@@ -44,7 +44,8 @@ func hostStorage(ctx context.Context) (any, string, bool) {
 	sort.Slice(usage, func(left, right int) bool { return usage[left].Bytes > usage[right].Bytes })
 	sort.Slice(largest, func(left, right int) bool { return largest[left].Bytes > largest[right].Bytes })
 	return map[string]any{"filesystems_kib": filesystems, "directory_totals": usage, "largest_log_cache_data_entries": largest[:min(len(largest), 12)],
-		"unmeasured_paths": omitted}, "ok", partial || len(omitted) != 0
+		"unmeasured_paths": omitted,
+		"coverage":         "目录用量按同一文件系统统计；根目录汇总了当前账户可读的文件和目录，无权限子目录会标为 partial，不能等同于已用空间。"}, "ok", partial || len(omitted) != 0
 }
 
 func scanDirectory(ctx context.Context, root string) (directoryUsage, []directoryUsage, bool) {
@@ -52,6 +53,7 @@ func scanDirectory(ctx context.Context, root string) (directoryUsage, []director
 	if err := unix.Lstat(root, &metadata); err != nil || metadata.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return directoryUsage{}, nil, false
 	}
+	totalMissing := false
 	device := metadata.Dev
 	total := directoryUsage{Path: root}
 	children := make(map[string]*directoryUsage)
@@ -85,7 +87,7 @@ func scanDirectory(ctx context.Context, root string) (directoryUsage, []director
 			stat, _ = info.Sys().(*syscall.Stat_t)
 		}
 		if stat == nil {
-			total.Partial = true
+			totalMissing = true
 			if child != nil {
 				child.Partial = true
 			}
@@ -113,6 +115,7 @@ func scanDirectory(ctx context.Context, root string) (directoryUsage, []director
 		return nil
 	})
 	total.Partial = total.Partial || err != nil
+	totalMissing = totalMissing || err != nil
 	rows := make([]directoryUsage, 0, len(children))
 	for _, child := range children {
 		if child.Bytes > 0 {
@@ -120,5 +123,6 @@ func scanDirectory(ctx context.Context, root string) (directoryUsage, []director
 			rows = append(rows, *child)
 		}
 	}
+	total.Partial = total.Partial || totalMissing
 	return total, rows, true
 }
